@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
@@ -152,5 +153,41 @@ func TestHookSaveUserRespectsExplicitScope(t *testing.T) {
 	}
 	if u.Scope != "/shared/team" {
 		t.Errorf("explicit hook scope should win, got %q", u.Scope)
+	}
+}
+
+// The hook cannot return rules, so a login must not touch those of the user.
+// They used to be dropped by any login that updated the user, which gave access
+// to all the paths an administrator had denied.
+func TestHookSaveUserKeepsOtherSettings(t *testing.T) {
+	t.Parallel()
+
+	denied := rules.Rule{Path: "/private"}
+	for name, fields := range map[string]map[string]string{
+		"fields":           {"user.locale": "es"},
+		"changed password": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockUserStore{users: map[string]*users.User{"alice": {
+				ID:             1,
+				Username:       "alice",
+				Password:       "not the hash of the password",
+				Scope:          "/alice",
+				Rules:          []rules.Rule{denied},
+				AceEditorTheme: "monokai",
+			}}}
+			u, err := newHookAuth(store, &settings.Settings{}, &settings.Server{}, "alice", fields).SaveUser()
+			if err != nil {
+				t.Fatalf("SaveUser error: %v", err)
+			}
+			if len(u.Rules) != 1 || u.Rules[0] != denied {
+				t.Errorf("VULNERABLE: rules = %v, want %v", u.Rules, denied)
+			}
+			if u.AceEditorTheme != "monokai" {
+				t.Errorf("editor theme = %q, want monokai", u.AceEditorTheme)
+			}
+		})
 	}
 }

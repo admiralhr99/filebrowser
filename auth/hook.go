@@ -218,11 +218,13 @@ func (a *HookAuth) GetUser(d *users.User) *users.User {
 			Asc: a.Fields.GetBoolean("user.sorting.asc", d.Sorting.Asc),
 			By:  a.Fields.GetString("user.sorting.by", d.Sorting.By),
 		},
-		Commands:     a.Fields.GetArray("user.commands", d.Commands),
-		DateFormat:   a.Fields.GetBoolean("user.dateFormat", d.DateFormat),
-		HideDotfiles: a.Fields.GetBoolean("user.hideDotfiles", d.HideDotfiles),
-		Perm:         perms,
-		LockPassword: true,
+		Commands:       a.Fields.GetArray("user.commands", d.Commands),
+		Rules:          d.Rules,
+		AceEditorTheme: d.AceEditorTheme,
+		DateFormat:     a.Fields.GetBoolean("user.dateFormat", d.DateFormat),
+		HideDotfiles:   a.Fields.GetBoolean("user.hideDotfiles", d.HideDotfiles),
+		Perm:           perms,
+		LockPassword:   true,
 	}
 
 	return &user
