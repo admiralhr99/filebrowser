@@ -70,7 +70,10 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 		}
 	}
 
-	command, name, err := runner.ParseCommand(d.settings, raw)
+	// The shell in the settings is for hooks only. It would interpret the whole
+	// line, of which the list of allowed commands covers the first word: with
+	// "echo" allowed, "echo; id" would run any other command as well.
+	name, args, err := runner.SplitCommandAndArgs(raw)
 	if err != nil {
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(err.Error())); err != nil {
 			wsErr(conn, r, http.StatusInternalServerError, err)
@@ -86,7 +89,7 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 		return 0, nil
 	}
 
-	cmd := exec.Command(command[0], command[1:]...)
+	cmd := exec.Command(name, args...)
 	cmd.Dir = d.user.FullPath(r.URL.Path)
 
 	stdout, err := cmd.StdoutPipe()

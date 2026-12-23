@@ -3,6 +3,9 @@ package fbhttp
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -74,4 +77,46 @@ func TestCommandsHandlerRejectsBeforeReading(t *testing.T) {
 			t.Errorf("message = %q, error = %v; want the connection to be closed", msg, err)
 		}
 	})
+}
+
+// Regression for GHSA-8c9q-7855-wfxq: with a shell in the settings, the whole
+// line was handed to it after checking only its first word against the commands
+// the user may run.
+func TestCommandsHandlerDoesNotUseShell(t *testing.T) {
+	if _, err := exec.LookPath("echo"); err != nil {
+		t.Skip("no echo available")
+	}
+
+	key := []byte("test-signing-key")
+	root := t.TempDir()
+	st := rootedUserStorage(t, users.Permissions{Execute: true}, key, "/")
+	if err := st.Settings.Save(&settings.Settings{Key: key, Shell: []string{"sh", "-c"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"echo"}}, "Commands"); err != nil {
+		t.Fatal(err)
+	}
+	connect := commandsServer(t, st, &settings.Server{Root: root, EnableExec: true}, key)
+
+	for command, want := range map[string]string{
+		`echo "a b"  c`:             "a b c",
+		"echo a; touch pwned":       "a; touch pwned",
+		"echo a && touch pwned":     "a && touch pwned",
+		"echo a $(touch pwned)":     "a $(touch pwned)",
+		"echo a > pwned":            "a > pwned",
+		"touch pwned":               string(cmdNotAllowed),
+		"echo;touch pwned":          string(cmdNotAllowed),
+		"sh -c 'echo; touch pwned'": string(cmdNotAllowed),
+	} {
+		conn, _ := connect()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+			t.Fatal(err)
+		}
+		if _, msg, err := conn.ReadMessage(); err != nil || string(msg) != want {
+			t.Errorf("%s: output = %q (%v), want %q", command, msg, err, want)
+		}
+		if _, err := os.Stat(filepath.Join(root, "pwned")); err == nil {
+			t.Fatalf("VULNERABLE: %s ran a command that is not allowed", command)
+		}
+	}
 }
