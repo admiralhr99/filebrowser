@@ -176,12 +176,14 @@ func withUser(fn handleFunc) handleFunc {
 			return http.StatusUnauthorized, nil
 		}
 
-		revoked, err := d.store.Sessions.IsRevoked(tk.Session)
-		if err != nil {
-			return http.StatusInternalServerError, err
-		}
-		if revoked {
-			return http.StatusUnauthorized, nil
+		for _, id := range []string{tk.Session, tk.ID} {
+			revoked, err := d.store.Sessions.IsRevoked(id)
+			if err != nil {
+				return http.StatusInternalServerError, err
+			}
+			if revoked {
+				return http.StatusUnauthorized, nil
+			}
 		}
 		d.token = &tk
 
@@ -287,9 +289,19 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 	return http.StatusOK, nil
 }
 
+// renewGracePeriod is how long a token is still accepted after it was renewed.
+// Clients send requests in parallel, and share the token between tabs.
+var renewGracePeriod = time.Minute
+
 func renewHandler(tokenExpireTime time.Duration) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		w.Header().Set("X-Renew-Token", "false")
+
+		err := d.store.Sessions.Revoke(d.token.ID, time.Now().Add(renewGracePeriod), d.token.ExpiresAt.Time)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+
 		return printToken(w, r, d, d.user, d.token.Session, tokenExpireTime)
 	})
 }
@@ -305,7 +317,7 @@ func logoutHandler(tokenExpireTime time.Duration) handleFunc {
 			expire = d.token.ExpiresAt.Time
 		}
 
-		err := d.store.Sessions.Revoke(d.token.Session, expire)
+		err := d.store.Sessions.Revoke(d.token.Session, time.Now(), expire)
 		return errToStatus(err), err
 	})
 }
@@ -342,6 +354,7 @@ func createToken(d *data, user *users.User, session string, tokenExpirationTime 
 		Session:    session,
 		Credential: credential(d.settings.Key, user),
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        rand.Text(),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(tokenExpirationTime)),
 			Issuer:    "File Browser",

@@ -125,6 +125,29 @@ func TestLogoutEndsSession(t *testing.T) {
 	}
 }
 
+// Also of GHSA-7xwp-2cpp-p8r7: a token that was replaced by a new one stayed
+// valid, and could be exchanged for further ones over and over again.
+func TestRenewalEndsToken(t *testing.T) {
+	f := newSessionFixture(t)
+	other := f.login("bob")
+
+	token := f.login("bob")
+	f.check("token during the grace period", f.token("/api/renew", token, ""), true)
+	f.check("token it was renewed from, during the grace period", token, true)
+
+	defer func(period time.Duration) { renewGracePeriod = period }(renewGracePeriod)
+	renewGracePeriod = 0
+
+	renewed := f.token("/api/renew", token, "")
+	f.check("VULNERABLE: token that was replaced", token, false)
+	if rec := f.do(http.MethodGet, "/api/resources/", renewed, ""); rec.Code != http.StatusOK {
+		t.Errorf("new token: status = %d, want 200", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, "/api/resources/", other, ""); rec.Code != http.StatusOK {
+		t.Errorf("token of another login: status = %d, want 200", rec.Code)
+	}
+}
+
 // Regression for GHSA-v7vv-5wj2-gfcj: changing a password, also as the reaction
 // to it having leaked, left everyone who had logged in with the old one in.
 func TestPasswordChangeEndsSessions(t *testing.T) {
