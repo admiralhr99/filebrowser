@@ -110,3 +110,42 @@ func TestUserPutRequiresCurrentPassword(t *testing.T) {
 		})
 	}
 }
+
+// A request without the data of the user used to panic, and its body was read
+// into memory without a limit.
+func TestUserHandlersRejectInvalidBodies(t *testing.T) {
+	st := jsonAuthStorage(t, users.Permissions{Admin: true, Share: true, Download: true})
+	padding := strings.Repeat(" ", maxJSONBodySize)
+	credentials := `"current_password":"` + testUserPassword + `"`
+
+	testCases := map[string]struct {
+		handler handleFunc
+		method  string
+		body    string
+	}{
+		"create without data": {userPostHandler, http.MethodPost, `{"what":"user",` + credentials + `}`},
+		"update without data": {userPutHandler, http.MethodPut, `{"what":"user",` + credentials + `,"data":null}`},
+		"oversized create": {userPostHandler, http.MethodPost,
+			`{"what":"user",` + credentials + padding + `,"data":{"username":"x","password":"a-new-password"}}`},
+		"oversized update": {userPutHandler, http.MethodPut,
+			`{"what":"user","which":["locale"]` + padding + `,"data":{"id":1}}`},
+		"oversized delete": {userDeleteHandler, http.MethodDelete, `{` + padding + credentials + `}`},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			rec := userRequest(t, st, tc.handler, tc.method, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400; body=%q", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	t.Run("oversized share", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(`{`+padding+`}`))
+		req.Header.Set("X-Auth", signToken(t, users.Permissions{}, []byte("test-signing-key")))
+		rec := httptest.NewRecorder()
+		handle(sharePostHandler, "", st, &settings.Server{Root: t.TempDir()}).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400; body=%q", rec.Code, rec.Body.String())
+		}
+	})
+}

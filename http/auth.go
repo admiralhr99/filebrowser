@@ -21,7 +21,9 @@ import (
 const (
 	DefaultTokenExpirationTime = time.Hour * 2
 
-	maxAuthBodySize = 1 << 20 // 1 MiB
+	// maxJSONBodySize limits the JSON bodies that are open to more than just
+	// administrators, as these are decoded in memory.
+	maxJSONBodySize = 1 << 20 // 1 MiB
 )
 
 type userInfo struct {
@@ -156,7 +158,7 @@ func withAdmin(fn handleFunc) handleFunc {
 func loginHandler(tokenExpireTime time.Duration) handleFunc {
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+			r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodySize)
 		}
 
 		auther, err := d.store.Auth.Get(d.settings.AuthMethod)
@@ -190,7 +192,7 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 		return http.StatusBadRequest, nil
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodySize)
 
 	info := &signupBody{}
 	err := json.NewDecoder(r.Body).Decode(info)
