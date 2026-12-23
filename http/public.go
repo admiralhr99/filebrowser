@@ -64,6 +64,9 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			filePath = ifPath
 		}
 
+		// Rules keep being evaluated against the filesystem as it is now.
+		d.checkerFs = d.user.Fs
+
 		// set fs root to the shared file/folder. Unless external symlinks are
 		// explicitly allowed, this is a ScopedFs (not a bare BasePathFs) so the
 		// share is also symlink-confined: a link inside the shared subtree that

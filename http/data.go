@@ -6,8 +6,10 @@ import (
 	gopath "path"
 	"strconv"
 
+	"github.com/spf13/afero"
 	"github.com/tomasen/realip"
 
+	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/runner"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -31,6 +33,11 @@ type data struct {
 	// original scope — are still matched against the real path instead of the
 	// rebased one. Empty for regular requests.
 	checkerPrefix string
+
+	// checkerFs is the user's filesystem before it was rebased, which paths
+	// joined with checkerPrefix are relative to. Nil for regular requests, where
+	// user.Fs is that filesystem.
+	checkerFs afero.Fs
 }
 
 // Check implements rules.Checker.
@@ -45,9 +52,31 @@ func (d *data) Check(path string) bool {
 // CheckRules reports whether the global and user rules allow path. Unlike
 // Check, it ignores HideDotfiles: hiding dotfiles is a display preference, so
 // it must not stop a user from operating on a tree that contains one.
+//
+// The path a symbolic link leads to has to be allowed as well as the link
+// itself. The filesystem follows links that stay within the scope, so a link to
+// a denied path would otherwise be an alias the rules do not know about.
 func (d *data) CheckRules(path string) bool {
-	path = d.rulePath(path)
+	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
+		return true
+	}
 
+	path = d.rulePath(path)
+	if !d.matchRules(path) {
+		return false
+	}
+
+	checkerFs := d.checkerFs
+	if checkerFs == nil {
+		checkerFs = d.user.Fs
+	}
+	canonical, ok := files.CanonicalPath(checkerFs, path)
+	return !ok || canonical == path || d.matchRules(canonical)
+}
+
+// matchRules reports whether the global and user rules allow path, taken
+// literally. The last rule that matches wins.
+func (d *data) matchRules(path string) bool {
 	allow := true
 	for _, rule := range d.settings.Rules {
 		if rule.Matches(path, d.server.CaseInsensitiveFs) {
