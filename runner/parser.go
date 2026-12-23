@@ -13,7 +13,7 @@ func ParseCommand(s *settings.Settings, raw string) (command []string, name stri
 		return
 	}
 
-	if len(s.Shell) == 0 || s.Shell[0] == "" {
+	if !usesShell(s) {
 		command = append(command, name)
 		command = append(command, args...)
 	} else {
@@ -22,4 +22,8 @@ func ParseCommand(s *settings.Settings, raw string) (command []string, name stri
 	}
 
 	return command, name, nil
+}
+
+func usesShell(s *settings.Settings) bool {
+	return len(s.Shell) != 0 && s.Shell[0] != ""
 }
