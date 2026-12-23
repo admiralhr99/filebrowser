@@ -3,6 +3,7 @@ package fbhttp
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,6 +72,69 @@ func TestSignupRejectsCollidingNormalizedScope(t *testing.T) {
 	}
 	if owner.Username != "teamone-x" {
 		t.Fatalf("scope owner = %q, want teamone-x", owner.Username)
+	}
+}
+
+// Regression for GHSA-6759-996p-gpj6: with the default configuration the scope of
+// new users is the server root, so whoever signed up could access all files.
+func TestSignupNeverGrantsServerRoot(t *testing.T) {
+	testCases := map[string]struct {
+		defaultScope  string
+		createUserDir bool
+		username      string
+		status        int
+		scope         string
+	}{
+		"empty":                    {"", false, "eve", http.StatusOK, "/users/eve"},
+		"current directory":        {".", false, "eve", http.StatusOK, "/users/eve"},
+		"root":                     {" / ", false, "eve", http.StatusOK, "/users/eve"},
+		"above the root":           {"a/../..", false, "eve", http.StatusOK, "/users/eve"},
+		"unusable name":            {".", false, "..", http.StatusInternalServerError, ""},
+		"home of an existing user": {".", false, "bob/", http.StatusConflict, ""},
+		"shared directory":         {"/shared", false, "eve", http.StatusOK, "/shared"},
+		"own directory":            {"/shared", true, "eve", http.StatusOK, "/users/eve"},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			key := []byte("test-signing-key")
+			st := rootedUserStorage(t, users.Permissions{}, key, "/", "/users/bob-")
+			if err := st.Settings.Save(&settings.Settings{
+				Key:                   key,
+				Signup:                true,
+				CreateUserDir:         tc.createUserDir,
+				UserHomeBasePath:      "/users",
+				MinimumPasswordLength: 1,
+				Defaults:              settings.UserDefaults{Scope: tc.defaultScope},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			body := `{"username":"` + tc.username + `","password":"CollidePw12345!"}`
+			req, _ := http.NewRequest(http.MethodPost, "/signup", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			handle(signupHandler, "", st, &settings.Server{Root: root}).ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d; body=%q", rec.Code, tc.status, rec.Body.String())
+			}
+
+			user, err := st.Users.Get(root, false, tc.username)
+			if tc.status != http.StatusOK {
+				if err == nil {
+					t.Errorf("user was created with the scope %q", user.Scope)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if user.Scope != tc.scope {
+				t.Errorf("VULNERABLE: scope = %q, want %q", user.Scope, tc.scope)
+			}
+			if info, err := os.Stat(filepath.Join(root, tc.scope)); err != nil || !info.IsDir() {
+				t.Errorf("home directory was not created: %v", err)
+			}
+		})
 	}
 }
 

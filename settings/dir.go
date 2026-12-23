@@ -68,6 +68,12 @@ func (s *Settings) CreateUserHome(user *users.User, serverRoot string, explicitS
 	return derived, nil
 }
 
+// IsRootScope reports whether scope is the root of the server, which gives
+// access to all of its files, including those of every other user.
+func IsRootScope(scope string) bool {
+	return path.Join("/", strings.TrimSpace(scope)) == "/"
+}
+
 func cleanUsername(s string) string {
 	// Remove any trailing space to avoid ending on -
 	s = strings.Trim(s, " ")

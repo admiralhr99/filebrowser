@@ -225,7 +225,15 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 
 	user.Password = pwd
 
-	derivedScope, err := d.settings.CreateUserHome(user, d.server.Root, false)
+	// Anyone can sign up. When the default scope is the root, which is how it is
+	// unless configured otherwise, they get a home directory regardless of
+	// CreateUserDir, and not access to the files of everyone else.
+	provisioning := *d.settings
+	if settings.IsRootScope(user.Scope) {
+		provisioning.CreateUserDir = true
+	}
+
+	derivedScope, err := provisioning.CreateUserHome(user, d.server.Root, false)
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}

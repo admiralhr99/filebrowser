@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -388,13 +387,11 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 	}
 
 	if set, err := st.Settings.Get(); err == nil && set.Signup {
-		scope := strings.TrimSpace(set.Defaults.Scope)
-		scopeIsRoot := scope == "" || scope == "." || scope == "/"
-
-		if !set.CreateUserDir && scopeIsRoot {
+		if !set.CreateUserDir && settings.IsRootScope(set.Defaults.Scope) {
 			log.Println("WARNING: Signup is enabled without createUserDir and the default scope is")
-			log.Println("WARNING: the server root, so every self-registered user can read, modify and")
-			log.Println("WARNING: delete all files File Browser serves, including other users' files.")
+			log.Println("WARNING: the server root. New self-registered users get a home directory of")
+			log.Println("WARNING: their own, but those of version 2.63.23 and before could access all")
+			log.Println("WARNING: files. Run \"filebrowser users ls\" and review the scope of each user.")
 			log.Println("WARNING: Enable createUserDir, or set a default scope other than the root.")
 		}
 	}
