@@ -22,16 +22,17 @@
     "@vueuse/core": "^14.0.0",
     "@vueuse/integrations": "^14.0.0",
     "ace-builds": "^1.43.2",
-    "csv-parse": "^6.1.0",
+    "csv-parse": "^7.0.2",
     "dayjs": "^1.11.13",
-    "dompurify": "^3.2.6",
+    "dompurify": "^3.5.0",
     "epubjs": "^0.3.93",
     "filesize": "^11.0.13",
     "js-base64": "^3.7.7",
     "jwt-decode": "^4.0.0",
-    "lodash-es": "^4.17.21",
+    "katex": "^0.18.2",
+    "lodash-es": "^4.18.1",
     "marked": "^18.0.0",
-    "marked-katex-extension": "^5.1.6",
+    "marked-katex-extension": "^5.1.13",
     "material-icons": "^1.13.14",
     "normalize.css": "^8.0.1",
     "pinia": "^3.0.4",
@@ -42,8 +43,8 @@
     "video.js": "^8.23.3",
     "videojs-hotkeys": "^0.2.28",
     "videojs-mobile-ui": "^1.1.1",
-    "vue": "^3.5.17",
-    "vue-i18n": "^11.1.10",
+    "vue": "^3.5.42",
+    "vue-i18n": "^11.4.22",
     "vue-lazyload": "^3.0.0",
     "vue-reader": "^1.2.17",
     "vue-router": "^5.0.0",
@@ -65,14 +66,19 @@
     "eslint-config-prettier": "^10.1.5",
     "eslint-plugin-prettier": "^5.5.1",
     "eslint-plugin-vue": "^10.5.1",
-    "postcss": "^8.5.6",
+    "postcss": "^8.5.23",
     "prettier": "^3.6.2",
-    "terser": "^5.43.1",
+    "terser": "^5.51.3",
     "typescript": "^5.9.3",
-    "vite": "^8.0.0",
+    "vite": "^8.1.7",
     "vite-plugin-compression2": "^2.3.1",
-    "vitest": "^4.1.0",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.1.3"
   },
-  "packageManager": "pnpm@10.33.4+sha512.1c67b3b359b2d408119ba1ed289f34b8fc3c6873412bec6fd264fbdc82489e510fcbecb9ce9d22dae7f3b76269d8441046014bdca53b9979cd7a561ad631b800"
+  "packageManager": "pnpm@10.33.4+sha512.1c67b3b359b2d408119ba1ed289f34b8fc3c6873412bec6fd264fbdc82489e510fcbecb9ce9d22dae7f3b76269d8441046014bdca53b9979cd7a561ad631b800",
+  "pnpm": {
+    "overrides": {
+      "epubjs>@xmldom/xmldom": "^0.8.15"
+    }
+  }
 }
