@@ -458,6 +458,10 @@ var resourceGetRecursiveHandler = withUser(func(w http.ResponseWriter, r *http.R
 		rootPath = "/"
 	}
 
+	if !d.Check(rootPath) {
+		return http.StatusForbidden, nil
+	}
+
 	// Make sure the root itself exists and is a directory.
 	info, err := d.user.Fs.Stat(rootPath)
 	if err != nil {
