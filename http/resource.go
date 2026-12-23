@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,11 +106,6 @@ func resourceDeleteHandler(fileCache FileCache) handleFunc {
 			return errToStatus(err), err
 		}
 
-		err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID)
-		if err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-		}
-
 		// delete thumbnails
 		err = delThumbs(r.Context(), fileCache, file)
 		if err != nil {
@@ -119,7 +113,9 @@ func resourceDeleteHandler(fileCache FileCache) handleFunc {
 		}
 
 		err = d.RunHook(func() error {
-			return d.user.Fs.RemoveAll(r.URL.Path)
+			return withShareCleanup(d, r.URL.Path, func() error {
+				return d.user.Fs.RemoveAll(r.URL.Path)
+			})
 		}, "delete", r.URL.Path, "", d.user)
 
 		if err != nil {
@@ -279,7 +275,14 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 		}
 
 		err = d.RunHook(func() error {
-			return patchAction(r.Context(), action, src, dst, d, fileCache)
+			patch := func() error {
+				return patchAction(r.Context(), action, src, dst, d, fileCache)
+			}
+			// A rename that only changes the case leaves the file where it was.
+			if action != "rename" || same {
+				return patch()
+			}
+			return withShareCleanup(d, src, patch)
 		}, action, src, dst, d.user)
 
 		return errToStatus(err), err

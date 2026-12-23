@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	gopath "path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/share"
 	"github.com/filebrowser/filebrowser/v2/users"
 	"golang.org/x/crypto/bcrypt"
@@ -114,24 +117,120 @@ func getSharesForAdminPath(d *data, path string) ([]*share.Link, error) {
 		return nil, err
 	}
 
+	owners, err := getShareOwners(d, links)
+	if err != nil {
+		return nil, err
+	}
+
 	adminPath := filepath.Clean(d.user.FullPath(path))
-	owners := make(map[uint]*users.User)
 	filtered := make([]*share.Link, 0, len(links))
 	for _, link := range links {
-		owner, ok := owners[link.UserID]
-		if !ok {
-			owner, err = d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, link.UserID)
-			if err != nil && !errors.Is(err, fberrors.ErrNotExist) {
-				return nil, err
-			}
-			owners[link.UserID] = owner // owner is nil on ErrNotExist
-		}
+		owner := owners[link.UserID]
 		if owner != nil && filepath.Clean(owner.FullPath(link.Path)) == adminPath {
 			filtered = append(filtered, link)
 		}
 	}
 
 	return filtered, nil
+}
+
+// getShareOwners returns the owners of links by ID, nil for those that no
+// longer exist.
+func getShareOwners(d *data, links []*share.Link) (map[uint]*users.User, error) {
+	owners := make(map[uint]*users.User)
+	for _, link := range links {
+		if _, ok := owners[link.UserID]; ok {
+			continue
+		}
+		owner, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, link.UserID)
+		if err != nil && !errors.Is(err, fberrors.ErrNotExist) {
+			return nil, err
+		}
+		owners[link.UserID] = owner // owner is nil on ErrNotExist
+	}
+
+	return owners, nil
+}
+
+// withShareCleanup runs fn, which deletes or moves away name, and then deletes
+// the shares of name and of everything below it. A share left behind would
+// expose whatever is later created at the same path.
+//
+// Scopes can overlap, so the shares of every user are considered. The same path
+// means a different file in each scope, hence what is compared is the location
+// on disk.
+func withShareCleanup(d *data, name string, fn func() error) error {
+	links, err := getSharesUnder(d, name)
+	if err != nil {
+		log.Printf("WARNING: Error(s) occurred while looking for shares associated with file: %s", err)
+	}
+
+	if err := fn(); err != nil {
+		return err
+	}
+
+	for _, link := range links {
+		if err := d.store.Share.Delete(link.Hash); err != nil {
+			log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
+		}
+	}
+
+	return nil
+}
+
+func getSharesUnder(d *data, name string) ([]*share.Link, error) {
+	links, err := d.store.Share.All()
+	if err != nil || len(links) == 0 {
+		return nil, err
+	}
+
+	owners, err := getShareOwners(d, links)
+	if err != nil {
+		return nil, err
+	}
+
+	// The last element is not resolved: deleting or moving a symbolic link
+	// leaves what it points to where it is.
+	name = slashClean(name)
+	dir, err := files.ResolvePath(d.user.Fs, gopath.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	location := filepath.Join(dir, gopath.Base(name))
+
+	under := make([]*share.Link, 0)
+	for _, link := range links {
+		owner := owners[link.UserID]
+		if owner == nil {
+			continue
+		}
+
+		// A share reaches the location either through its own path, which can
+		// include links, or by what that path resolves to.
+		root, err := files.ResolvePath(owner.Fs, "/")
+		if err != nil {
+			continue
+		}
+		reached := isPathUnder(location, filepath.Join(root, link.Path), d.server.CaseInsensitiveFs)
+		if !reached {
+			resolved, err := files.ResolvePath(owner.Fs, link.Path)
+			reached = err == nil && isPathUnder(location, resolved, d.server.CaseInsensitiveFs)
+		}
+		if reached {
+			under = append(under, link)
+		}
+	}
+
+	return under, nil
+}
+
+// isPathUnder reports whether path is dir or lies below it.
+func isPathUnder(dir, path string, fold bool) bool {
+	if fold {
+		dir, path = strings.ToLower(dir), strings.ToLower(path)
+	}
+
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
 }
 
 var shareDeleteHandler = withPermShare(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {

@@ -316,7 +316,9 @@ func tusDeleteHandler(cache UploadCache) handleFunc {
 			return http.StatusNotFound, err
 		}
 
-		err = d.user.Fs.RemoveAll(r.URL.Path)
+		err = withShareCleanup(d, r.URL.Path, func() error {
+			return d.user.Fs.RemoveAll(r.URL.Path)
+		})
 		if err != nil {
 			return errToStatus(err), err
 		}
