@@ -36,9 +36,17 @@ filebrowser config set --auth.method=proxy --auth.header=X-My-Header
 
 Where `X-My-Header` is the HTTP header provided by your proxy with the username.
 
+By default, the header is only accepted from the host that File Browser runs on, or via a Unix socket. If your proxy connects from elsewhere, which includes other containers, set its address. You can give multiple IP addresses and ranges in CIDR notation:
+
+```sh
+filebrowser config set --auth.trustedProxies=172.18.0.2,10.0.0.0/24
+```
+
+The log shows the address of a request that was refused. It is that of the connection, whatever a header like `X-Forwarded-For` contains.
+
 > [!WARNING]
-> 
-> File Browser will blindly trust the provided header. If the proxy can be bypassed, an attacker could simply attach the header and get admin access. Please ensure that File Browser is not accessible from untrusted networks, and that the proxy is correctly configured to strip/overwrite the header from client requests.
+>
+> File Browser will blindly trust the header if it comes from one of these addresses: whoever can connect from there can get admin access by sending it. Hence only list the proxy itself, ensure that no one else can connect from its address, and that it is correctly configured to strip/overwrite the header from client requests.
 
 ## Hook Authentication
 

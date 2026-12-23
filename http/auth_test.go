@@ -178,8 +178,10 @@ func TestExpiredTokenNeedsProxyAssertion(t *testing.T) {
 		return 0, writeErr
 	})
 
+	remoteAddr := "127.0.0.1:1234"
 	get := func(token, proxyUser string) *httptest.ResponseRecorder {
 		req, _ := http.NewRequest(http.MethodGet, "/", http.NoBody)
+		req.RemoteAddr = remoteAddr
 		req.Header.Set("X-Auth", token)
 		if proxyUser != "" {
 			req.Header.Set(proxyHeader, proxyUser)
@@ -204,6 +206,14 @@ func TestExpiredTokenNeedsProxyAssertion(t *testing.T) {
 	t.Run("expired token the proxy still asserts is accepted", func(t *testing.T) {
 		if rec := get(expiredToken, "u"); rec.Code != http.StatusOK {
 			t.Errorf("expired token asserted by the proxy = %d, body=%q; want 200", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("expired token asserted by someone else is rejected", func(t *testing.T) {
+		remoteAddr = "203.0.113.1:1234"
+		defer func() { remoteAddr = "127.0.0.1:1234" }()
+		if rec := get(expiredToken, "u"); rec.Code != http.StatusUnauthorized {
+			t.Errorf("VULNERABLE: expired token with a forged proxy header = %d; want 401", rec.Code)
 		}
 	})
 

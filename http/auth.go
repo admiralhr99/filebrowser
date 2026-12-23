@@ -113,11 +113,11 @@ func proxyAsserts(r *http.Request, d *data, id uint) bool {
 	}
 
 	proxy, ok := auther.(*fbAuth.ProxyAuth)
-	if !ok || proxy.Header == "" {
+	if !ok {
 		return false
 	}
 
-	username := r.Header.Get(proxy.Header)
+	username := proxy.Username(r)
 	if username == "" {
 		return false
 	}
