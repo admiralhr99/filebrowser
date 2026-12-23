@@ -17,6 +17,10 @@ import (
 
 const (
 	WSWriteDeadline = 10 * time.Second
+
+	// wsMaxCommandSize is the size of the largest command that is accepted. The
+	// message is buffered in memory, without a limit by default.
+	wsMaxCommandSize = 64 << 10 // 64 KB
 )
 
 var upgrader = websocket.Upgrader{
@@ -39,11 +43,17 @@ func wsErr(ws *websocket.Conn, r *http.Request, status int, err error) {
 }
 
 var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	// Do not even accept the connection of someone who may not run commands.
+	if !d.server.EnableExec || !d.user.Perm.Execute {
+		return http.StatusForbidden, nil
+	}
+
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
 	defer conn.Close()
+	conn.SetReadLimit(wsMaxCommandSize)
 
 	var raw string
 
@@ -58,15 +68,6 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 		if raw != "" {
 			break
 		}
-	}
-
-	// Fail fast
-	if !d.server.EnableExec || !d.user.Perm.Execute {
-		if err := conn.WriteMessage(websocket.TextMessage, cmdNotAllowed); err != nil {
-			wsErr(conn, r, http.StatusInternalServerError, err)
-		}
-
-		return 0, nil
 	}
 
 	command, name, err := runner.ParseCommand(d.settings, raw)
