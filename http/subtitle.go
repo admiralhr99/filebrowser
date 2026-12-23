@@ -46,7 +46,7 @@ func subtitleFileHandler(w http.ResponseWriter, r *http.Request, file *files.Fil
 
 	fd, err := file.Fs.Open(file.Path)
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return errToStatus(err), err
 	}
 	defer fd.Close()
 
