@@ -45,10 +45,7 @@ func (a ProxyAuth) createUser(usr users.Store, setting *settings.Settings, srv *
 		Password:     hashedRandomPassword,
 		LockPassword: true,
 	}
-	setting.Defaults.Apply(user)
-	user.Perm.Admin = false
-	user.Perm.Execute = false
-	user.Commands = []string{}
+	setting.Defaults.ApplyProvisioned(user)
 
 	var derivedScope bool
 	if derivedScope, err = setting.CreateUserHome(user, srv.Root, false); err != nil {

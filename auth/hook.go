@@ -142,19 +142,10 @@ func (a *HookAuth) SaveUser() (*users.User, error) {
 
 		// create user with the provided credentials
 		d := &users.User{
-			Username:              a.Cred.Username,
-			Password:              pass,
-			Scope:                 a.Settings.Defaults.Scope,
-			Locale:                a.Settings.Defaults.Locale,
-			ViewMode:              a.Settings.Defaults.ViewMode,
-			SingleClick:           a.Settings.Defaults.SingleClick,
-			RedirectAfterCopyMove: a.Settings.Defaults.RedirectAfterCopyMove,
-			Sorting:               a.Settings.Defaults.Sorting,
-			Perm:                  a.Settings.Defaults.Perm,
-			Commands:              a.Settings.Defaults.Commands,
-			DateFormat:            a.Settings.Defaults.DateFormat,
-			HideDotfiles:          a.Settings.Defaults.HideDotfiles,
+			Username: a.Cred.Username,
+			Password: pass,
 		}
+		a.Settings.Defaults.ApplyProvisioned(d)
 		u = a.GetUser(d)
 
 		// A scope explicitly returned by the hook takes precedence over the

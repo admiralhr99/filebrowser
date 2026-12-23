@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/filebrowser/filebrowser/v2/rules"
@@ -187,6 +188,56 @@ func TestHookSaveUserKeepsOtherSettings(t *testing.T) {
 			}
 			if u.AceEditorTheme != "monokai" {
 				t.Errorf("editor theme = %q, want monokai", u.AceEditorTheme)
+			}
+		})
+	}
+}
+
+// Users provisioned by a hook must not get administrator or execution rights
+// from the defaults, like those created via signup or proxy auth, but only when
+// the hook grants them.
+func TestHookSaveUserRestrictsDefaults(t *testing.T) {
+	t.Parallel()
+
+	s := &settings.Settings{Defaults: settings.UserDefaults{
+		Locale:         "es",
+		AceEditorTheme: "monokai",
+		Perm:           users.Permissions{Admin: true, Execute: true, Create: true},
+		Commands:       []string{"id"},
+	}}
+	testCases := map[string]struct {
+		fields   map[string]string
+		perm     users.Permissions
+		commands []string
+	}{
+		"defaults": {map[string]string{}, users.Permissions{Create: true}, []string{}},
+		"execution granted by the hook": {
+			map[string]string{"user.perm.execute": "true", "user.commands": "git ls"},
+			users.Permissions{Create: true, Execute: true}, []string{"git", "ls"},
+		},
+		"administrator granted by the hook": {
+			map[string]string{"user.perm.admin": "true"},
+			users.Permissions{Admin: true, Execute: true, Create: true, Rename: true, Modify: true, Delete: true, Share: true, Download: true},
+			[]string{},
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockUserStore{users: make(map[string]*users.User)}
+			u, err := newHookAuth(store, s, &settings.Server{Root: t.TempDir()}, "alice", tc.fields).SaveUser()
+			if err != nil {
+				t.Fatalf("SaveUser error: %v", err)
+			}
+			if u.Perm != tc.perm {
+				t.Errorf("VULNERABLE: permissions = %+v, want %+v", u.Perm, tc.perm)
+			}
+			if !slices.Equal(u.Commands, tc.commands) {
+				t.Errorf("VULNERABLE: commands = %v, want %v", u.Commands, tc.commands)
+			}
+			if u.Locale != "es" || u.AceEditorTheme != "monokai" {
+				t.Errorf("other defaults were not applied: %+v", u)
 			}
 		})
 	}

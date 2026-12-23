@@ -132,6 +132,8 @@ hook.action=auth
 
 When `hook.action=auth` is returned, the hook may also define additional user attributes. These fields override FileBrowser defaults and allow full customization of the authenticated user.
 
+New users never get administrator or command execution rights from the defaults. The hook has to return `user.perm.admin`, `user.perm.execute` and `user.commands` for those who should have them.
+
 1. Permissions
 ```
 user.perm.admin=true

@@ -35,3 +35,14 @@ func (d *UserDefaults) Apply(u *users.User) {
 	u.DateFormat = d.DateFormat
 	u.AceEditorTheme = d.AceEditorTheme
 }
+
+// ApplyProvisioned applies the default options to a user that is created
+// without an administrator being involved (via signup, proxy auth or hook auth).
+// Such a user must never become an administrator nor get to run commands, even
+// if that is the default: these rights have to be granted explicitly.
+func (d *UserDefaults) ApplyProvisioned(u *users.User) {
+	d.Apply(u)
+	u.Perm.Admin = false
+	u.Perm.Execute = false
+	u.Commands = []string{}
+}
