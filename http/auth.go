@@ -1,6 +1,9 @@
 package fbhttp
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log"
@@ -66,6 +69,18 @@ func (e extractor) ExtractToken(r *http.Request) (string, error) {
 	}
 
 	return "", request.ErrNoTokenInRequest
+}
+
+// deriveKey returns a key for a single purpose, made from the one in the settings
+// and the parts that whatever it protects has to be bound to.
+func deriveKey(key []byte, purpose string, parts ...string) []byte {
+	mac := hmac.New(sha256.New, key)
+	for _, part := range append([]string{purpose}, parts...) {
+		// Include the length, so that no two lists of parts give the same input.
+		_ = binary.Write(mac, binary.BigEndian, uint64(len(part)))
+		_, _ = mac.Write([]byte(part))
+	}
+	return mac.Sum(nil)
 }
 
 func renewableErr(err error, r *http.Request, d *data, tk *authToken) bool {

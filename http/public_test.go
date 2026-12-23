@@ -1,9 +1,12 @@
 package fbhttp
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -36,35 +39,44 @@ func TestPublicShareHandlerAuthentication(t *testing.T) {
 			expectedStatusCode: 200,
 		},
 		"Private share, no auth provided, 401": {
-			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt, Token: "123"},
+			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt},
 			req:                newHTTPRequest(t),
 			sharePerm:          true,
 			downloadPerm:       true,
 			expectedStatusCode: 401,
 		},
 		"Private share, authentication via token": {
-			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt, Token: "123"},
-			req:                newHTTPRequest(t, func(r *http.Request) { r.URL.RawQuery = "token=123" }),
+			share: &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt},
+			req: newHTTPRequest(t, func(r *http.Request) {
+				token, err := newShareToken(
+					&data{settings: &settings.Settings{Key: []byte("key")}, server: &settings.Server{}},
+					&share.Link{Hash: "h", PasswordHash: passwordBcrypt},
+				)
+				if err != nil {
+					t.Fatalf("failed to create token: %v", err)
+				}
+				r.URL.RawQuery = "token=" + token
+			}),
 			sharePerm:          true,
 			downloadPerm:       true,
 			expectedStatusCode: 200,
 		},
 		"Private share, authentication via invalid token, 401": {
-			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt, Token: "123"},
+			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt},
 			req:                newHTTPRequest(t, func(r *http.Request) { r.URL.RawQuery = "token=1234" }),
 			sharePerm:          true,
 			downloadPerm:       true,
 			expectedStatusCode: 401,
 		},
 		"Private share, authentication via password": {
-			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt, Token: "123"},
+			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt},
 			req:                newHTTPRequest(t, func(r *http.Request) { r.Header.Set("X-SHARE-PASSWORD", "password") }),
 			sharePerm:          true,
 			downloadPerm:       true,
 			expectedStatusCode: 200,
 		},
 		"Private share, authentication via invalid password, 401": {
-			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt, Token: "123"},
+			share:              &share.Link{Hash: "h", UserID: 1, PasswordHash: passwordBcrypt},
 			req:                newHTTPRequest(t, func(r *http.Request) { r.Header.Set("X-SHARE-PASSWORD", "wrong-password") }),
 			sharePerm:          true,
 			downloadPerm:       true,
@@ -142,6 +154,87 @@ func TestPublicShareHandlerAuthentication(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Regression for GHSA-3v48-283x-f2w4: the token that downloads pass in their URL
+// was generated once per share and never changed, so that a single leaked link
+// gave access without the password for as long as the share existed.
+func TestShareTokenIsLimited(t *testing.T) {
+	const password = "password"
+	hash, err := users.HashPwd(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherHash, err := users.HashPwd(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("test-signing-key")
+	perm := users.Permissions{Share: true, Download: true}
+	st := rootedUserStorage(t, perm, key, "/")
+	for _, link := range []*share.Link{
+		{Hash: "a", PasswordHash: hash},
+		{Hash: "same-password", PasswordHash: hash},
+		{Hash: "public"},
+	} {
+		link.Path, link.UserID = "/file.txt", 1
+		if err := st.Share.Save(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	get := func(handler handleFunc, share, token, password string, srv *settings.Server) *httptest.ResponseRecorder {
+		srv.Root = root
+		req, _ := http.NewRequest(http.MethodGet, share+"?token="+url.QueryEscape(token), http.NoBody)
+		req.Header.Set("X-SHARE-PASSWORD", password)
+		rec := httptest.NewRecorder()
+		handle(handler, "", st, srv).ServeHTTP(rec, req)
+		return rec
+	}
+	issue := func(share, token, password string, srv *settings.Server) string {
+		t.Helper()
+		rec := get(publicShareHandler, share, token, password, srv)
+		var file struct{ Token string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &file); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+		}
+		return file.Token
+	}
+
+	token := issue("a", "", password, &settings.Server{})
+	expired := issue("a", "", password, &settings.Server{TokenExpirationTime: "-1s"})
+	if token == "" || expired == "" {
+		t.Fatal("no token was issued for the password")
+	}
+	if got := issue("public", "", "", &settings.Server{}); got != "" {
+		t.Errorf("token of a share without a password = %q, want none", got)
+	}
+	// Whoever has a token must not get to extend it.
+	if got := issue("a", token, "", &settings.Server{}); got != token {
+		t.Errorf("a new token was issued without the password")
+	}
+
+	check := func(name, share, token string, want int) {
+		t.Helper()
+		if rec := get(publicDlHandler, share, token, "", &settings.Server{}); rec.Code != want {
+			t.Errorf("%s: status = %d, want %d", name, rec.Code, want)
+		}
+	}
+	check("valid token", "a", token, http.StatusOK)
+	check("no token", "a", "", http.StatusUnauthorized)
+	check("expired token", "a", expired, http.StatusUnauthorized)
+	check("token of another share", "same-password", token, http.StatusUnauthorized)
+	check("token of a session", "a", signToken(t, perm, key), http.StatusUnauthorized)
+
+	if err := st.Share.Save(&share.Link{Hash: "a", PasswordHash: otherHash, Path: "/file.txt", UserID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	check("token for the previous password", "a", token, http.StatusUnauthorized)
 }
 
 // TestPublicShareHandlerRules ensures that owner rules keep applying to paths

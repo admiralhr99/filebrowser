@@ -1,16 +1,17 @@
 package fbhttp
 
 import (
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/share"
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -22,7 +23,7 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			return errToStatus(err), err
 		}
 
-		status, err := authenticateShareRequest(r, link)
+		token, status, err := authenticateShareRequest(r, d, link)
 		if status != 0 || err != nil {
 			return status, err
 		}
@@ -46,7 +47,7 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			ReadHeader: d.server.TypeDetectionByHeader,
 			CalcImgRes: d.server.TypeDetectionByHeader,
 			Checker:    d,
-			Token:      link.Token,
+			Token:      token,
 		})
 		if err != nil {
 			return errToStatus(err), err
@@ -85,7 +86,7 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			Modify:  d.user.Perm.Modify,
 			Expand:  true,
 			Checker: d,
-			Token:   link.Token,
+			Token:   token,
 		})
 		if err != nil {
 			return errToStatus(err), err
@@ -140,31 +141,59 @@ var publicDlHandler = withHashFile(func(w http.ResponseWriter, r *http.Request, 
 	return rawDirHandler(w, r, d, file)
 })
 
-func authenticateShareRequest(r *http.Request, l *share.Link) (int, error) {
+// authenticateShareRequest checks the password of a share, or a token that was
+// issued to someone who entered it. It returns the token to use for downloads,
+// which cannot send the password. That is empty for a share without a password.
+func authenticateShareRequest(r *http.Request, d *data, l *share.Link) (token string, status int, err error) {
 	if l.PasswordHash == "" {
-		return 0, nil
+		return "", 0, nil
 	}
 
-	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(l.Token)) == 1 {
-		return 0, nil
+	if token := r.URL.Query().Get("token"); checkShareToken(d, l, token) {
+		// Not a new one, or a token could be extended forever.
+		return token, 0, nil
 	}
 
 	password := r.Header.Get("X-SHARE-PASSWORD")
-	password, err := url.QueryUnescape(password)
+	password, err = url.QueryUnescape(password)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	if password == "" {
-		return http.StatusUnauthorized, nil
+		return "", http.StatusUnauthorized, nil
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(l.PasswordHash), []byte(password)); err != nil {
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
-			return http.StatusUnauthorized, nil
+			return "", http.StatusUnauthorized, nil
 		}
-		return 0, err
+		return "", 0, err
 	}
 
-	return 0, nil
+	token, err = newShareToken(d, l)
+	return token, 0, err
+}
+
+// shareTokenKey returns the key that signs the tokens of a share. It differs
+// for each share and password, so that a token is of no use for anything else.
+func shareTokenKey(d *data, l *share.Link) []byte {
+	return deriveKey(d.settings.Key, "share token", l.Hash, l.PasswordHash)
+}
+
+// newShareToken returns a token that gives access to a share without its
+// password. It ends up in URLs, and thereby in histories and logs, hence it
+// expires after the same time as a login.
+func newShareToken(d *data, l *share.Link) (string, error) {
+	expiration := d.server.GetTokenExpirationTime(DefaultTokenExpirationTime)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiration)),
+	}).SignedString(shareTokenKey(d, l))
+}
+
+func checkShareToken(d *data, l *share.Link, token string) bool {
+	_, err := jwt.ParseWithClaims(token, &jwt.RegisteredClaims{}, func(_ *jwt.Token) (interface{}, error) {
+		return shareTokenKey(d, l), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	return err == nil
 }
 
 func healthHandler(w http.ResponseWriter, _ *http.Request) {

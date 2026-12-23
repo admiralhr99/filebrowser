@@ -94,8 +94,8 @@ func TestAdminShareGetsHandlerMatchesOwnerScope(t *testing.T) {
 }
 
 // Regression for the share secret exposure (GHSA-833g-cqhp-h72j): the share API
-// must not serialize the bcrypt password hash or the bypass token, while still
-// persisting them server-side so password-protected shares keep working.
+// must not serialize the bcrypt password hash or a token, while still persisting
+// the hash server-side so password-protected shares keep working.
 func TestSharePostHandlerDoesNotLeakSecrets(t *testing.T) {
 	root := t.TempDir()
 	userScope := filepath.Join(root, "user")
@@ -135,14 +135,14 @@ func TestSharePostHandlerDoesNotLeakSecrets(t *testing.T) {
 		t.Errorf("expected hasPassword=true, got %v", resp["hasPassword"])
 	}
 
-	// The secrets must still be persisted server-side (storm uses the JSON codec,
-	// so the storage struct's tags must keep emitting them).
+	// The hash must still be persisted server-side (storm uses the JSON codec, so
+	// the storage struct's tags must keep emitting it).
 	stored, err := st.Share.GetByHash(resp["hash"].(string))
 	if err != nil {
 		t.Fatalf("share not stored: %v", err)
 	}
-	if stored.PasswordHash == "" || stored.Token == "" {
-		t.Fatalf("server-side secrets not persisted: hash=%q token=%q", stored.PasswordHash, stored.Token)
+	if stored.PasswordHash == "" {
+		t.Fatal("password hash not persisted")
 	}
 }
 
