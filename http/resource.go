@@ -152,9 +152,16 @@ func resourcePostHandler(fileCache FileCache) handleFunc {
 			ReadHeader: d.server.TypeDetectionByHeader,
 			Checker:    d,
 		})
+		isNew := errors.Is(err, fs.ErrNotExist)
 		if err == nil {
 			if r.URL.Query().Get("override") != "true" {
 				return http.StatusConflict, nil
+			}
+
+			// A directory cannot be overwritten by a file. The write below would
+			// fail, so reject it before anything is touched.
+			if file.IsDir {
+				return http.StatusBadRequest, fmt.Errorf("cannot upload to a directory %s", r.URL.Path)
 			}
 
 			// Permission for overwriting the file
@@ -179,8 +186,12 @@ func resourcePostHandler(fileCache FileCache) handleFunc {
 			return nil
 		}, "upload", r.URL.Path, "", d.user)
 
-		if err != nil {
-			_ = d.user.Fs.RemoveAll(r.URL.Path)
+		// Discard the partial file of a failed upload, but only one this request
+		// created: removing anything that was there before is a deletion, which
+		// takes Perm.Delete and the descendant rule check. Remove, unlike
+		// RemoveAll, never recurses into a directory.
+		if err != nil && isNew {
+			_ = d.user.Fs.Remove(r.URL.Path)
 		}
 
 		return errToStatus(err), err
