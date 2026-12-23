@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -25,10 +26,29 @@ func userRequest(t *testing.T, st *storage.Storage, handler handleFunc, method, 
 	router.Handle("/users/{id:[0-9]+}", handle(handler, "", st, &settings.Server{}))
 
 	req, _ := http.NewRequest(method, "/users/1", strings.NewReader(body))
-	req.Header.Set("X-Auth", signToken(t, users.Permissions{}, []byte("test-signing-key")))
+	req.Header.Set("X-Auth", userToken(t, st))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+// userToken returns a token for the user with ID 1 as they are stored.
+func userToken(t *testing.T, st *storage.Storage) string {
+	t.Helper()
+
+	set, err := st.Settings.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.Users.Get("", false, uint(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := createToken(&data{settings: set}, user, "test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 // jsonAuthStorage returns a storage that uses JSON auth, holding a user with
@@ -141,7 +161,7 @@ func TestUserHandlersRejectInvalidBodies(t *testing.T) {
 	}
 	t.Run("oversized share", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(`{`+padding+`}`))
-		req.Header.Set("X-Auth", signToken(t, users.Permissions{}, []byte("test-signing-key")))
+		req.Header.Set("X-Auth", userToken(t, st))
 		rec := httptest.NewRecorder()
 		handle(sharePostHandler, "", st, &settings.Server{Root: t.TempDir()}).ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {

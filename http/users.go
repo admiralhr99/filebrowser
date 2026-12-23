@@ -195,6 +195,25 @@ var userPostHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *
 	return http.StatusCreated, nil
 })
 
+// replaceToken sends a new token to a user who changed their own password, which
+// ends all of their sessions but is not meant to end the one it was changed in.
+func replaceToken(w http.ResponseWriter, d *data) error {
+	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, d.user.ID)
+	if err != nil || user.Password == d.user.Password {
+		return err
+	}
+
+	token, err := createToken(d, user, d.token.Session, d.server.GetTokenExpirationTime(DefaultTokenExpirationTime))
+	if err != nil {
+		return err
+	}
+
+	// The one that was sent cannot be renewed anymore.
+	w.Header().Del("X-Renew-Token")
+	w.Header().Set("X-New-Token", token)
+	return nil
+}
+
 var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	req, err := getUser(w, r)
 	if err != nil {
@@ -269,6 +288,12 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	err = d.store.Users.Update(req.Data, req.Which...)
 	if err != nil {
 		return http.StatusInternalServerError, err
+	}
+
+	if d.user.ID == req.Data.ID {
+		if err := replaceToken(w, d); err != nil {
+			return http.StatusInternalServerError, err
+		}
 	}
 
 	return http.StatusOK, nil

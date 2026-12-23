@@ -34,8 +34,9 @@ export async function upload(
       retryDelays: computeRetryDelays(tusSettings),
       parallelUploads: 1,
       storeFingerprintForResuming: false,
-      headers: {
-        "X-Auth": authStore.jwt,
+      // The token can be replaced during the upload.
+      onBeforeRequest: function (req) {
+        req.setHeader("X-Auth", authStore.jwt);
       },
       onShouldRetry: function (err) {
         const status = err.originalResponse

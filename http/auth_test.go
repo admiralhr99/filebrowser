@@ -162,7 +162,9 @@ func TestExpiredTokenNeedsProxyAssertion(t *testing.T) {
 	}
 
 	expired := &authToken{
-		User: userInfo{ID: 1, Username: "u", Perm: perm},
+		User:       userInfo{ID: 1, Username: "u", Perm: perm},
+		Session:    "test",
+		Credential: credential(key, &users.User{Password: "pw"}),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-2 * time.Hour)),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour)),

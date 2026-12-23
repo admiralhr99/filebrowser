@@ -150,7 +150,9 @@ func signShareTestToken(t *testing.T, id uint, username string, perm users.Permi
 	t.Helper()
 
 	claims := &authToken{
-		User: userInfo{ID: id, Username: username, Perm: perm},
+		User:       userInfo{ID: id, Username: username, Perm: perm},
+		Session:    "test",
+		Credential: credential(key, &users.User{Password: "pw"}),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),

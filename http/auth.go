@@ -2,8 +2,10 @@ package fbhttp
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -46,7 +48,19 @@ type userInfo struct {
 
 type authToken struct {
 	User userInfo `json:"user"`
+	// Session identifies the login that the token stems from. A token keeps it
+	// when it is renewed, so that logging out ends all of them.
+	Session string `json:"sid"`
+	// Credential is derived from the password of the user, see credential. It
+	// makes the token invalid once that is changed.
+	Credential string `json:"credential"`
 	jwt.RegisteredClaims
+}
+
+// credential returns a value that changes along with the password of the user,
+// but does not give away anything about it nor its hash.
+func credential(key []byte, user *users.User) string {
+	return hex.EncodeToString(deriveKey(key, "credential", user.Password))
 }
 
 type extractor []string
@@ -151,9 +165,25 @@ func withUser(fn handleFunc) handleFunc {
 		}
 
 		d.user, err = d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, tk.User.ID)
+		if errors.Is(err, fberrors.ErrNotExist) {
+			return http.StatusUnauthorized, nil
+		}
 		if err != nil {
 			return http.StatusInternalServerError, err
 		}
+
+		if !hmac.Equal([]byte(tk.Credential), []byte(credential(d.settings.Key, d.user))) {
+			return http.StatusUnauthorized, nil
+		}
+
+		revoked, err := d.store.Sessions.IsRevoked(tk.Session)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		if revoked {
+			return http.StatusUnauthorized, nil
+		}
+		d.token = &tk
 
 		canonicalizeRequestPath(r)
 		return fn(w, r, d)
@@ -189,7 +219,7 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 			return http.StatusInternalServerError, err
 		}
 
-		return printToken(w, r, d, user, tokenExpireTime)
+		return printToken(w, r, d, user, rand.Text(), tokenExpireTime)
 	}
 }
 
@@ -260,11 +290,40 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 func renewHandler(tokenExpireTime time.Duration) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		w.Header().Set("X-Renew-Token", "false")
-		return printToken(w, r, d, d.user, tokenExpireTime)
+		return printToken(w, r, d, d.user, d.token.Session, tokenExpireTime)
 	})
 }
 
-func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.User, tokenExpirationTime time.Duration) (int, error) {
+// logoutHandler ends the session of the token that was sent, including all the
+// tokens it was renewed from or to.
+func logoutHandler(tokenExpireTime time.Duration) handleFunc {
+	return withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+		// None of its tokens is valid for longer than one that is issued now, or
+		// than the one that was sent if the setting has been lowered since.
+		expire := time.Now().Add(tokenExpireTime)
+		if d.token.ExpiresAt.After(expire) {
+			expire = d.token.ExpiresAt.Time
+		}
+
+		err := d.store.Sessions.Revoke(d.token.Session, expire)
+		return errToStatus(err), err
+	})
+}
+
+func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.User, session string, tokenExpirationTime time.Duration) (int, error) {
+	signed, err := createToken(d, user, session, tokenExpirationTime)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+
+	w.Header().Set("Content-Type", "text/plain")
+	if _, err := w.Write([]byte(signed)); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return 0, nil
+}
+
+func createToken(d *data, user *users.User, session string, tokenExpirationTime time.Duration) (string, error) {
 	claims := &authToken{
 		User: userInfo{
 			ID:                    user.ID,
@@ -280,6 +339,8 @@ func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.Use
 			Username:              user.Username,
 			AceEditorTheme:        user.AceEditorTheme,
 		},
+		Session:    session,
+		Credential: credential(d.settings.Key, user),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(tokenExpirationTime)),
@@ -287,15 +348,5 @@ func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.Use
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString(d.settings.Key)
-	if err != nil {
-		return http.StatusInternalServerError, err
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	if _, err := w.Write([]byte(signed)); err != nil {
-		return http.StatusInternalServerError, err
-	}
-	return 0, nil
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(d.settings.Key)
 }

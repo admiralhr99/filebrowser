@@ -25,11 +25,12 @@ export async function fetchURL(
   opts.headers = opts.headers || {};
 
   const { headers, ...rest } = opts;
+  const jwt = authStore.jwt;
   let res;
   try {
     res = await fetch(`${baseURL}${url}`, {
       headers: {
-        "X-Auth": authStore.jwt,
+        "X-Auth": jwt,
         ...headers,
       },
       ...rest,
@@ -53,7 +54,8 @@ export async function fetchURL(
       res.status
     );
 
-    if (auth && res.status == 401) {
+    // Unless the token has been replaced in the meantime.
+    if (auth && res.status == 401 && jwt === authStore.jwt) {
       logout();
     }
 
