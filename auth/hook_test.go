@@ -1,11 +1,15 @@
 package auth
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -240,5 +244,50 @@ func TestHookSaveUserRestrictsDefaults(t *testing.T) {
 				t.Errorf("other defaults were not applied: %+v", u)
 			}
 		})
+	}
+}
+
+// When the hook passes the decision on, looking up a name that does not exist
+// has to take as long as checking a wrong password, or the response time tells
+// which names do.
+func TestHookPassDoesNotRevealUsernames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell")
+	}
+
+	hash, err := users.HashPwd("right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &mockUserStore{users: map[string]*users.User{"alice": {Username: "alice", Password: hash}}}
+	script := writeHookScript(t, "echo hook.action=pass\n")
+
+	login := func(username, password string) (*users.User, time.Duration, error) {
+		body := `{"username":"` + username + `","password":"` + password + `"}`
+		req, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		start := time.Now()
+		u, err := (&HookAuth{Command: script}).Auth(req, store, &settings.Settings{}, &settings.Server{})
+		return u, time.Since(start), err
+	}
+
+	if u, _, err := login("alice", "right"); err != nil || u.Username != "alice" {
+		t.Errorf("valid login = %v, %v", u, err)
+	}
+
+	// Compare the fastest of a few, which is the least affected by other load.
+	fastest := func(username string) time.Duration {
+		best := time.Hour
+		for range 5 {
+			_, elapsed, err := login(username, "wrong")
+			if !errors.Is(err, os.ErrPermission) {
+				t.Errorf("error for %s = %v, want %v", username, err, os.ErrPermission)
+			}
+			best = min(best, elapsed)
+		}
+		return best
+	}
+	known, unknown := fastest("alice"), fastest("bob")
+	if unknown < known/2 {
+		t.Errorf("VULNERABLE: an unknown name takes %v, a known one %v", unknown, known)
 	}
 }

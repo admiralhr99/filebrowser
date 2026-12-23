@@ -68,11 +68,7 @@ func (a *HookAuth) Auth(r *http.Request, usr users.Store, stg *settings.Settings
 	case "block":
 		return nil, os.ErrPermission
 	case "pass":
-		u, err := a.Users.Get(a.Server.Root, a.Server.FollowExternalSymlinks, a.Cred.Username)
-		if err != nil || !users.CheckPwd(a.Cred.Password, u.Password) {
-			return nil, os.ErrPermission
-		}
-		return u, nil
+		return checkCredentials(a.Users, a.Server, a.Cred.Username, a.Cred.Password)
 	default:
 		return nil, fmt.Errorf("invalid hook action: %s", action)
 	}
