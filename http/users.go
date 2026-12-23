@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,20 @@ import (
 
 var (
 	NonModifiableFieldsForNonAdmin = []string{"Username", "Scope", "LockPassword", "Perm", "Commands", "Rules"}
+
+	// sensibleFields can only be changed by giving the current password.
+	sensibleFields = []string{"All", "Username", "Password", "Scope", "LockPassword", "Commands", "Perm", "Rules"}
 )
+
+// userFieldName returns the name of the field of users.User that a field in a
+// request stands for.
+func userFieldName(field string) string {
+	return cases.Title(language.English, cases.NoLower).String(field)
+}
+
+func isSensibleField(field string) bool {
+	return slices.Contains(sensibleFields, userFieldName(field))
+}
 
 type modifyUserRequest struct {
 	modifyRequest
@@ -184,22 +198,10 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	}
 
 	if d.settings.AuthMethod == auth.MethodJSONAuth {
-		var sensibleFields = map[string]struct{}{
-			"all":          {},
-			"username":     {},
-			"password":     {},
-			"scope":        {},
-			"lockPassword": {},
-			"commands":     {},
-			"perm":         {},
-		}
-
-		for _, field := range req.Which {
-			if _, ok := sensibleFields[strings.ToLower(field)]; ok {
-				if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
-					return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
-				}
-				break
+		// No fields at all stands for every one of them, like "all" does.
+		if len(req.Which) == 0 || slices.ContainsFunc(req.Which, isSensibleField) {
+			if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
+				return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
 			}
 		}
 	}
@@ -239,7 +241,7 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	}
 
 	for k, v := range req.Which {
-		v = cases.Title(language.English, cases.NoLower).String(v)
+		v = userFieldName(v)
 		req.Which[k] = v
 
 		if v == "Password" {
