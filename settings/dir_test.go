@@ -43,3 +43,28 @@ func TestCreateUserHomePreservesExplicitScope(t *testing.T) {
 		t.Errorf("explicit scope should be preserved, got %q", user.Scope)
 	}
 }
+
+// Windows ignores the dots at the end of a name, so that "alice." was given the
+// directory of alice there, in spite of the check that no two users get the same.
+func TestCreateUserHomeIgnoresTrailingDots(t *testing.T) {
+	s := &Settings{CreateUserDir: true, UserHomeBasePath: "/users"}
+	root := t.TempDir()
+
+	for username, want := range map[string]string{
+		"alice.": "/users/alice", "alice...": "/users/alice", "a.lice": "/users/a.lice", ".alice": "/users/.alice",
+	} {
+		user := &users.User{Username: username}
+		if _, err := s.CreateUserHome(user, root, false); err != nil {
+			t.Errorf("%q: %v", username, err)
+		}
+		if user.Scope != want {
+			t.Errorf("scope of %q = %q, want %q", username, user.Scope, want)
+		}
+	}
+
+	for _, username := range []string{".", "...", "-.", " . "} {
+		if _, err := s.CreateUserHome(&users.User{Username: username}, root, false); err == nil {
+			t.Errorf("%q got a home directory", username)
+		}
+	}
+}

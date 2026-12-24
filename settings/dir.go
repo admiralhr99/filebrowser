@@ -84,5 +84,7 @@ func cleanUsername(s string) string {
 
 	// Remove any multiple dashes caused by replacements above
 	s = dashes.ReplaceAllString(s, "-")
-	return s
+
+	// Windows ignores trailing dots, so that "name." is the directory of "name"
+	return strings.TrimRight(s, ".")
 }
