@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -88,13 +89,26 @@ func TestCallFilter(t *testing.T) {
 		for _, call := range attributeCalls {
 			check("attribute", fails(unix.EOPNOTSUPP), call)
 		}
-		for _, call := range append([]uint32{unix.SYS_IO_URING_SETUP}, arch.denied...) {
+		for _, call := range append(slices.Clone(unavailableCalls), arch.denied...) {
 			check("denied call", fails(unix.ENOSYS), call)
 		}
 		for _, call := range signalCalls {
-			check("signal", when(options.signals, allow, fails(unix.EPERM)), call)
+			check("signal", when(options.signals, allow, mode), call)
 		}
 
+		for call, arg := range processCalls {
+			args := make([]uint32, arg+1)
+			check("own process", allow, call, args...)
+			args[arg] = 1234
+			check("other process", fails(unix.EPERM), call, args...)
+		}
+		for _, call := range arch.fcntl {
+			check("fcntl", allow, call, 3, unix.F_GETFL)
+			check("fcntl", when(options.signals, allow, fails(unix.EPERM)), call, 3, unix.F_SETOWN)
+			check("fcntl", when(options.signals, allow, fails(unix.EPERM)), call, 3, unix.F_SETOWN_EX)
+		}
+		check("ioctl", allow, unix.SYS_IOCTL, 3, unix.TIOCGWINSZ)
+		check("ioctl", when(options.signals, allow, fails(unix.EPERM)), unix.SYS_IOCTL, 3, fioSetOwn)
 		if arch.socketcall != 0 {
 			const socket, connect, socketpair, sendmsg = 1, 3, 8, 16
 			check("socketcall", fails(unix.EACCES), arch.socketcall, socket)

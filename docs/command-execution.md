@@ -56,8 +56,7 @@ Many programs can start others or access files besides those they are given. The
 This has its limits:
 
 * The rules and the other permissions of the user do not apply to commands. A command can change all files in the scope.
-* A command can find out whether a file exists, and change its times if the account that File Browser runs as can. Do not run File Browser as root.
-* Before Linux 6.12, a command cannot send any signals, not even to processes that it has started itself.
+* A command can find out whether a file exists, how large it is and when it was changed, and change its times if the account that File Browser runs as can. Do not run File Browser as root.
 * Extended attributes of files, including ACLs, cannot be changed by their path.
 * All programs have to be made for the same architecture as File Browser. The 32-bit version cannot run 64-bit programs, and vice versa.
 * Nothing limits the memory, processing time and disk space that a command takes up.

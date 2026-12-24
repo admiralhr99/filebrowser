@@ -139,9 +139,7 @@ func TestCommandsGetNoSecretsOrPrivileges(t *testing.T) {
 		t.Errorf("capabilities = %x, %v", capabilities, err)
 	}
 
-	// Signals are only covered since version 6.
-	version, _, _ := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
-	if out := run(t, o, fmt.Sprintf("kill -0 %d && echo SUCCEEDED", os.Getpid())); version >= 6 && strings.Contains(out, "SUCCEEDED") {
+	if out := run(t, o, fmt.Sprintf("kill -0 %d && echo SUCCEEDED", os.Getpid())); strings.Contains(out, "SUCCEEDED") {
 		t.Error("VULNERABLE: the server can be killed")
 	}
 }
@@ -200,8 +198,9 @@ func TestCommandsChangeModeOnlyInScope(t *testing.T) {
 
 // Regression for GHSA-hc8f-m8g5-8362: services that are only available on the
 // server could be used, such as Docker or File Browser itself with the header of
-// a trusted proxy.
-func TestCommandsCannotUseSockets(t *testing.T) {
+// a trusted proxy. A command could also stop the server with a limit, and tell
+// the names of the files that other users work with.
+func TestCommandsAreSeparatedFromSystem(t *testing.T) {
 	scope, outside := newScope(t)
 	if runtime.GOARCH == "386" {
 		t.Skip("Go uses socketcall there, which cannot be used for new sockets at all")
@@ -225,14 +224,17 @@ func TestCommandsCannotUseSockets(t *testing.T) {
 	}
 	probe := func(network bool) string {
 		o := Options{Scope: scope, Dir: scope, Network: network}
-		return runCommand(t, o, self, "-test.run=^TestSocketProbe$", "-test.v", "--", tcp.Addr().String(), path)
+		return runCommand(t, o, self, "-test.run=^TestSystemProbe$", "-test.v", "--", tcp.Addr().String(), path)
 	}
 
 	const denied = "permission denied"
-	for network, want := range map[bool]map[string]string{
-		false: {"tcp": denied, "unix": denied, "pair": denied, "connected pair": "ok", "io_uring": "function not implemented"},
-		true:  {"tcp": "ok", "unix": denied, "pair": denied, "connected pair": "ok", "io_uring": "function not implemented"},
-	} {
+	want := map[string]string{
+		"unix": denied, "pair": denied, "connected pair": "ok",
+		"io_uring": "function not implemented", "inotify": "function not implemented",
+		"own limit": "ok", "limit of the server": "operation not permitted",
+	}
+	for network, tcp := range map[bool]string{false: denied, true: "ok"} {
+		want["tcp"] = tcp
 		out := probe(network)
 		for name, result := range want {
 			if !strings.Contains(out, "<"+name+": "+result+">") {
@@ -242,10 +244,10 @@ func TestCommandsCannotUseSockets(t *testing.T) {
 	}
 }
 
-// TestSocketProbe is what TestCommandsCannotUseSockets runs in the sandbox.
-func TestSocketProbe(t *testing.T) {
+// TestSystemProbe is what TestCommandsAreSeparatedFromSystem runs in the sandbox.
+func TestSystemProbe(t *testing.T) {
 	if flag.NArg() != 2 {
-		t.Skip("only for TestCommandsCannotUseSockets")
+		t.Skip("only for TestCommandsAreSeparatedFromSystem")
 	}
 	report := func(name string, err error) {
 		result := "ok"
@@ -275,6 +277,15 @@ func TestSocketProbe(t *testing.T) {
 	}
 	_, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 1, 0, 0)
 	report("io_uring", errno)
+
+	_, err = unix.InotifyInit1(unix.IN_CLOEXEC)
+	report("inotify", err)
+	var limit unix.Rlimit
+	if err := unix.Prlimit(0, unix.RLIMIT_CORE, nil, &limit); err != nil {
+		t.Fatal(err)
+	}
+	report("own limit", unix.Prlimit(0, unix.RLIMIT_CORE, &limit, nil))
+	report("limit of the server", unix.Prlimit(os.Getppid(), unix.RLIMIT_CORE, &limit, nil))
 }
 
 func TestCommandDeletesTemporaryFiles(t *testing.T) {

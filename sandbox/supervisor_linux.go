@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -19,12 +20,17 @@ import (
 // only of those in dirs. The command waits for the result as if the kernel did it.
 //
 // Merely checking the call would not do: another thread of the command could
-// change its arguments before the kernel reads them.
+// change the path before the kernel reads it. This does not apply to signals,
+// which have no arguments in memory that matter.
 type supervisor struct {
 	arch     architecture
 	dirs     []string // absolute and without links
+	home     string   // identifies the processes of the command
 	listener int
 }
+
+// errContinue lets the kernel perform the system call after all.
+var errContinue = errors.New("continue")
 
 // notification is struct seccomp_notif.
 type notification struct {
@@ -48,9 +54,9 @@ type response struct {
 // supervise starts a supervisor for the command that gets the returned file, by
 // which it sends the listener. It ends along with the processes of the command,
 // or if the file is closed without the command having started.
-func supervise(dirs ...string) (*os.File, error) {
-	s := &supervisor{arch: architectures[runtime.GOARCH]}
-	for _, dir := range dirs {
+func supervise(scope, home string) (*os.File, error) {
+	s := &supervisor{arch: architectures[runtime.GOARCH], home: home}
+	for _, dir := range []string{scope, home} {
 		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = resolved
 		}
@@ -122,7 +128,9 @@ func (s *supervisor) serve() error {
 		}
 
 		r := response{id: n.id}
-		if err := s.handle(&n); err != nil {
+		if err := s.handle(&n); errors.Is(err, errContinue) {
+			r.flags = unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE
+		} else if err != nil {
 			errno := unix.EPERM
 			_ = errors.As(err, &errno)
 			r.err = -int32(errno)
@@ -157,9 +165,132 @@ func (s *supervisor) handle(n *notification) error {
 		return s.chown(n, unix.AT_FDCWD, n.args[0], arg(1), arg(2), 0)
 	case s.arch.lchown:
 		return s.chown(n, unix.AT_FDCWD, n.args[0], arg(1), arg(2), unix.AT_SYMLINK_NOFOLLOW)
+	case unix.SYS_KILL:
+		switch process := arg(0); {
+		case process == -1: // all processes
+			return unix.EPERM
+		case process < 0:
+			return s.signalGroup(-process, unix.Signal(arg(1)))
+		case process == 0:
+			group, err := unix.Getpgid(int(n.pid))
+			if err != nil {
+				return err
+			}
+			return s.signalGroup(group, unix.Signal(arg(1)))
+		default:
+			return s.signal(process)
+		}
+	case unix.SYS_TKILL, unix.SYS_TGKILL, unix.SYS_RT_SIGQUEUEINFO, unix.SYS_RT_TGSIGQUEUEINFO:
+		return s.signal(arg(0))
 	default:
 		return unix.ENOSYS
 	}
+}
+
+// signal returns errContinue if process is part of the command.
+func (s *supervisor) signal(process int) error {
+	if process <= 0 {
+		return unix.EINVAL
+	}
+	if err := s.owns(process); err != nil {
+		return err
+	}
+	return errContinue
+}
+
+// signalGroup sends a signal to a group of processes, provided that all of them
+// are part of the command. The kernel must not do that, since a process can join
+// the group of the server after this has been checked.
+func (s *supervisor) signalGroup(group int, signal unix.Signal) error {
+	processes, err := processGroup(group)
+	if err != nil {
+		return err
+	}
+
+	var handles []int
+	defer func() {
+		for _, handle := range handles {
+			_ = unix.Close(handle)
+		}
+	}()
+	for _, process := range processes {
+		handle, err := unix.PidfdOpen(process, 0)
+		if errors.Is(err, unix.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		handles = append(handles, handle)
+		if err := s.owns(process); err != nil && !errors.Is(err, unix.ESRCH) {
+			return err
+		}
+	}
+
+	err = unix.ESRCH
+	for _, handle := range handles {
+		if unix.PidfdSendSignal(handle, signal, nil, 0) == nil {
+			err = nil
+		}
+	}
+	return err
+}
+
+// owns returns an error if a process is not part of the command. It has the home
+// directory that has only been made for this command in its environment, unless
+// it was started without. Nothing can add it to that of other processes.
+func (s *supervisor) owns(process int) error {
+	environment, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", process))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+		return unix.ESRCH
+	}
+	if err != nil {
+		return unix.EPERM
+	}
+	if slices.Contains(strings.Split(string(environment), "\x00"), "HOME="+s.home) {
+		return nil
+	}
+	// One that has ended has no environment anymore, but signals do not matter.
+	if state, _, err := processState(process); err == nil && state == "Z" {
+		return nil
+	}
+	return unix.EPERM
+}
+
+// processGroup returns the processes in a group.
+func processGroup(group int) ([]int, error) {
+	proc, err := os.Open("/proc")
+	if err != nil {
+		return nil, err
+	}
+	defer proc.Close()
+	names, err := proc.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+
+	var processes []int
+	for _, name := range names {
+		process, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		if _, g, err := processState(process); err == nil && g == group {
+			processes = append(processes, process)
+		}
+	}
+	return processes, nil
+}
+
+func processState(process int) (state string, group int, err error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", process))
+	if err != nil {
+		return "", 0, err
+	}
+	// The name, which is in parentheses, can contain anything.
+	var parent int
+	_, err = fmt.Sscan(string(stat[bytes.LastIndexByte(stat, ')')+1:]), &state, &parent, &group)
+	return state, group, err
 }
 
 func (s *supervisor) chmod(n *notification, dir int, path uint64, mode uint32, flags int) error {
