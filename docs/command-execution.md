@@ -51,13 +51,15 @@ Many programs can start others or access files besides those they are given. The
 * It can read and change the files in the scope of the user. Apart from that, it can only read the programs and libraries of the system, i.e. `/usr`, `/bin`, `/lib`, `/nix/store` and a few files in `/etc`. If the command itself is somewhere else, like in `/opt`, that file can be read as well.
 * `HOME` and `TMPDIR` are set to a directory that is deleted once the command has finished. Of the other environment variables, only `PATH`, `LANG`, `LC_*`, `TZ` and `TERM` are passed on.
 * It cannot use `sudo` or other means to get more privileges.
+* It cannot use the network or services of the system, such as Docker. Programs like `curl` or `git pull` need the flag `--allowCommandNetwork` or the environment variable `FB_ALLOW_COMMAND_NETWORK=true`. Then, users with such a program can also reach services that are only meant to be available on the server or in its network, including File Browser itself. This matters if it trusts requests from the server, as with proxy authentication. Unix sockets remain unavailable.
 
 This has its limits:
 
 * The rules and the other permissions of the user do not apply to commands. A command can change all files in the scope.
-* The network is not restricted. A program like `curl` can reach services that are only meant to be available on the server or in its network, including Unix sockets such as that of Docker.
-* A command can find out whether a file exists, and change its mode, owner and times if the account that File Browser runs as can. Do not run File Browser as root.
-* Before Linux 6.12, a command can send signals to the server and other processes of the same account.
+* A command can find out whether a file exists, and change its times if the account that File Browser runs as can. Do not run File Browser as root.
+* Before Linux 6.12, a command cannot send any signals, not even to processes that it has started itself.
+* Extended attributes of files, including ACLs, cannot be changed by their path.
+* All programs have to be made for the same architecture as File Browser. The 32-bit version cannot run 64-bit programs, and vice versa.
 * Nothing limits the memory, processing time and disk space that a command takes up.
 
 The sandbox requires Linux 6.2 or newer with Landlock, which most distributions enable by default. It also works in Docker. On other systems, commands fail. To run them without it, use the flag `--disableCommandSandbox` or the environment variable `FB_DISABLE_COMMAND_SANDBOX=true`. Then, being able to run commands amounts to having full access to the account File Browser runs as. Hooks are never confined, as only administrators can set them.

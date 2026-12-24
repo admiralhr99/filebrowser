@@ -102,3 +102,24 @@ func TestGetSettingsTrustedProxies(t *testing.T) {
 		})
 	}
 }
+
+// Users must only get access to the network if the administrator asks for it.
+func TestGetSettingsAllowCommandNetwork(t *testing.T) {
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	addConfigFlags(flags)
+
+	for _, value := range []string{"", "true", "false"} {
+		if value != "" {
+			if err := flags.Set("allowCommandNetwork", value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ser := &settings.Server{}
+		if _, err := getSettings(flags, &settings.Settings{AuthMethod: auth.MethodJSONAuth}, ser, &auth.JSONAuth{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if ser.AllowCommandNetwork != (value == "true") {
+			t.Errorf("flag %q: AllowCommandNetwork = %t", value, ser.AllowCommandNetwork)
+		}
+	}
+}

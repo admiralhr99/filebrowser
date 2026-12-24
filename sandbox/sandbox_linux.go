@@ -21,6 +21,9 @@ import (
 // could not be lifted again from the server.
 const helperName = "filebrowser-sandbox"
 
+// supervisorSocket is the number that the first of exec.Cmd.ExtraFiles gets.
+const supervisorSocket = 3
+
 // minVersion is the version of Landlock that added LANDLOCK_ACCESS_FS_TRUNCATE.
 // Without it, a command would be able to empty any file.
 const minVersion = 3
@@ -92,6 +95,9 @@ func init() {
 
 // Supported returns an error if commands cannot be confined.
 func Supported() error {
+	if _, ok := architectures[runtime.GOARCH]; !ok {
+		return ErrUnavailable
+	}
 	version, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
 	if errno != 0 || version < minVersion {
 		return ErrUnavailable
@@ -138,10 +144,17 @@ func Command(o Options, name string, args ...string) (cmd *exec.Cmd, cleanup fun
 		return nil, nil, err
 	}
 
+	socket, err := supervise(o.Scope, home)
+	if err != nil {
+		_ = os.RemoveAll(home)
+		return nil, nil, err
+	}
+
 	cmd = exec.Command("/proc/self/exe")
 	cmd.Dir = o.Dir
+	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Args = slices.Concat(
-		[]string{helperName, o.Scope, home, path, strconv.Itoa(len(hidden))}, hidden,
+		[]string{helperName, o.Scope, home, path, strconv.FormatBool(o.Network), strconv.Itoa(len(hidden))}, hidden,
 		[]string{name}, args,
 	)
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home}
@@ -151,15 +164,15 @@ func Command(o Options, name string, args ...string) (cmd *exec.Cmd, cleanup fun
 			cmd.Env = append(cmd.Env, variable)
 		}
 	}
-	return cmd, func() { _ = os.RemoveAll(home) }, nil
+	return cmd, func() { _ = socket.Close(); _ = os.RemoveAll(home) }, nil
 }
 
 // confineAndExec takes the arguments that Command passes on.
 func confineAndExec(args []string) error {
-	if len(args) < 4 {
+	if len(args) < 5 {
 		return errors.New("missing arguments")
 	}
-	scope, home, path, args := args[0], args[1], args[2], args[3:]
+	scope, home, path, network, args := args[0], args[1], args[2], args[3] == "true", args[4:]
 	n, err := strconv.Atoi(args[0])
 	if err != nil || n < 0 || len(args) < n+2 {
 		return errors.New("invalid arguments")
@@ -204,6 +217,12 @@ func confineAndExec(args []string) error {
 	if err := rules.enforce(); err != nil {
 		return err
 	}
+	if err := filterCalls(supervisorSocket, network, rules.scoped); err != nil {
+		return err
+	}
+	if err := unix.Close(supervisorSocket); err != nil {
+		return err
+	}
 
 	return &os.PathError{Op: "exec", Path: path, Err: syscall.Exec(path, args, os.Environ())}
 }
@@ -228,6 +247,7 @@ func dropCapabilities() error {
 type ruleset struct {
 	fd      int
 	handled uint64
+	scoped  bool // whether signals cannot be sent to other processes
 }
 
 func newRuleset() (*ruleset, error) {
@@ -245,7 +265,7 @@ func newRuleset() (*ruleset, error) {
 	} {
 		fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
 		if errno == 0 {
-			return &ruleset{fd: int(fd), handled: attr.Handled_access_fs}, nil
+			return &ruleset{fd: int(fd), handled: attr.Handled_access_fs, scoped: attr.Scoped != 0}, nil
 		}
 		if older == nil || (errno != unix.EINVAL && errno != unix.E2BIG) {
 			return nil, fmt.Errorf("landlock: %w", errno)

@@ -18,4 +18,7 @@ type Options struct {
 	// Hidden are files that the command cannot access even if they are in one
 	// of the directories of the system. This does not apply to those in Scope.
 	Hidden []string
+	// Network tells whether the command can use the network, including services
+	// that only listen on the local host.
+	Network bool
 }

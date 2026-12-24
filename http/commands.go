@@ -137,8 +137,9 @@ func userCommand(d *data, dir, name string, args []string) (cmd *exec.Cmd, clean
 		return cmd, func() {}, nil
 	}
 	return sandbox.Command(sandbox.Options{
-		Scope:  d.user.FullPath("/"),
-		Dir:    dir,
-		Hidden: d.server.PrivateFiles,
+		Scope:   d.user.FullPath("/"),
+		Dir:     dir,
+		Hidden:  d.server.PrivateFiles,
+		Network: d.server.AllowCommandNetwork,
 	}, name, args...)
 }

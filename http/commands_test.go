@@ -179,6 +179,38 @@ func TestCommandsHandlerConfinesCommands(t *testing.T) {
 	}
 }
 
+// Regression for GHSA-hc8f-m8g5-8362: a command could access services that are
+// only available on the server, including File Browser itself.
+func TestCommandsHandlerConfinesNetwork(t *testing.T) {
+	if err := sandbox.Supported(); err != nil {
+		t.Skip(err)
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash available")
+	}
+
+	key := []byte("test-signing-key")
+	st := rootedUserStorage(t, users.Permissions{Execute: true}, key, "/")
+	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"bash"}}, "Commands"); err != nil {
+		t.Fatal(err)
+	}
+	service := httptest.NewServer(http.NotFoundHandler())
+	defer service.Close()
+	address := strings.Replace(service.Listener.Addr().String(), ":", "/", 1)
+
+	for allowed, want := range map[bool]string{false: "denied", true: "connected"} {
+		srv := &settings.Server{Root: t.TempDir(), EnableExec: true, AllowCommandNetwork: allowed}
+		conn, _ := commandsServer(t, st, srv, key)()
+		command := "bash -c 'exec 3<>/dev/tcp/" + address + " && echo connected'"
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+			t.Fatal(err)
+		}
+		if _, msg, err := conn.ReadMessage(); err != nil || !strings.Contains(string(msg), want) {
+			t.Errorf("allowed = %t: output = %q, %v; want %q", allowed, msg, err, want)
+		}
+	}
+}
+
 // The errors were only read once the output had ended. A command that wrote more
 // of them than fit into a pipe before that blocked forever, and with it the
 // connection and the process.

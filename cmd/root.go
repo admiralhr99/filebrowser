@@ -111,6 +111,7 @@ func addServerFlags(flags *pflag.FlagSet) {
 	flags.Bool("disablePreviewResize", false, "disable resize of image previews")
 	flags.Bool("disableExec", true, "disables Command Runner feature")
 	flags.Bool("disableCommandSandbox", false, "do not confine the commands of users to their scope (unsafe)")
+	flags.Bool("allowCommandNetwork", false, "let the commands of users access the network, including local services")
 	flags.Bool("disableTypeDetectionByHeader", false, "disables type detection by reading file headers")
 	flags.Bool("disableImageResolutionCalc", false, "disables image resolution calculation by reading image files")
 	flags.Bool("followExternalSymlinks", false, "follow symlinks whose target is outside the user scope (unsafe)")
@@ -364,6 +365,10 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 		server.DisableCommandSandbox = v.GetBool("disableCommandSandbox")
 	}
 
+	if v.IsSet("allowCommandNetwork") {
+		server.AllowCommandNetwork = v.GetBool("allowCommandNetwork")
+	}
+
 	if v.IsSet("followExternalSymlinks") {
 		server.FollowExternalSymlinks = v.GetBool("followExternalSymlinks")
 	}
@@ -507,6 +512,7 @@ func quickSetup(v *viper.Viper, s *storage.Storage) error {
 		ImageResolutionCal:     !v.GetBool("disableImageResolutionCalc"),
 		FollowExternalSymlinks: v.GetBool("followExternalSymlinks"),
 		DisableCommandSandbox:  v.GetBool("disableCommandSandbox"),
+		AllowCommandNetwork:    v.GetBool("allowCommandNetwork"),
 	}
 
 	err = s.Settings.SaveServer(ser)
