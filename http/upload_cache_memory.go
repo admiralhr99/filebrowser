@@ -14,17 +14,22 @@ const uploadCacheTTL = 3 * time.Minute
 // Allows for different backends (e.g. in-memory or redis)
 // to support both single instance and multi replica deployments.
 type UploadCache interface {
-	// Register stores an upload with its expected file size. remove is called if
-	// the upload expires before completion, to delete the partial file; it must
-	// route through the uploading user's scoped filesystem so that eviction
-	// cannot follow a symlink out of the user's scope.
-	Register(filePath string, fileSize int64, remove func() error)
+	// Register stores an upload with its expected file size and the current state
+	// of its file, or updates them. remove is called if the upload expires before
+	// completion, to delete the partial file; it must route through the uploading
+	// user's scoped filesystem so that eviction cannot follow a symlink out of the
+	// user's scope.
+	Register(filePath string, fileSize int64, state uploadState, remove func() error)
 
 	// Complete removes an upload from the cache
 	Complete(filePath string)
 
 	// GetLength returns the expected file size for an active upload
 	GetLength(filePath string) (int64, error)
+
+	// GetState returns the registered state of the file of an active upload, if
+	// it is known
+	GetState(filePath string) (state uploadState, ok bool)
 
 	// Touch refreshes the TTL for an active upload
 	Touch(filePath string)
@@ -33,9 +38,22 @@ type UploadCache interface {
 	Close()
 }
 
+// uploadState tells whether a file is still as an upload has left it. By its path
+// alone, another file that has been put there could not be told apart.
+type uploadState struct {
+	size    int64
+	modTime time.Time
+}
+
+// matches allows for the time to be rounded, which some filesystems do later on.
+func (s uploadState) matches(size int64, modTime time.Time) bool {
+	return size == s.size && modTime.Sub(s.modTime).Abs() <= 2*time.Second
+}
+
 // memoryUploadEntry is the value stored for each active upload.
 type memoryUploadEntry struct {
 	size   int64
+	state  uploadState
 	remove func() error
 }
 
@@ -65,8 +83,8 @@ func newMemoryUploadCache() *memoryUploadCache {
 	return &memoryUploadCache{cache: cache}
 }
 
-func (c *memoryUploadCache) Register(filePath string, fileSize int64, remove func() error) {
-	c.cache.Set(filePath, memoryUploadEntry{size: fileSize, remove: remove}, uploadCacheTTL)
+func (c *memoryUploadCache) Register(filePath string, fileSize int64, state uploadState, remove func() error) {
+	c.cache.Set(filePath, memoryUploadEntry{size: fileSize, state: state, remove: remove}, uploadCacheTTL)
 }
 
 func (c *memoryUploadCache) Complete(filePath string) {
@@ -79,6 +97,14 @@ func (c *memoryUploadCache) GetLength(filePath string) (int64, error) {
 		return 0, fmt.Errorf("no active upload found for the given path")
 	}
 	return item.Value().size, nil
+}
+
+func (c *memoryUploadCache) GetState(filePath string) (uploadState, bool) {
+	item := c.cache.Get(filePath)
+	if item == nil {
+		return uploadState{}, false
+	}
+	return item.Value().state, true
 }
 
 func (c *memoryUploadCache) Touch(filePath string) {

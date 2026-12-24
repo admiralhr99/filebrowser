@@ -64,6 +64,20 @@ func enterUpload(w http.ResponseWriter, r *http.Request, d *data) (leave func(),
 	})
 }
 
+// registerUpload stores that file is an upload, and the state it is in now.
+func registerUpload(cache UploadCache, d *data, file *files.FileInfo, length int64, state uploadState) {
+	// The removal callback deletes an abandoned upload through the user's scoped
+	// filesystem, so eviction cannot follow a symlink out of scope.
+	uploadPath := file.Path
+	cache.Register(file.RealPath(), length, state, func() error {
+		info, err := d.user.Fs.Stat(uploadPath)
+		if err != nil || !state.matches(info.Size(), info.ModTime()) {
+			return err // It is no longer the file of the upload.
+		}
+		return d.user.Fs.Remove(uploadPath)
+	})
+}
+
 func tusPostHandler(cache UploadCache) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if !d.user.Perm.Create || !d.Check(r.URL.Path) {
@@ -142,12 +156,7 @@ func tusPostHandler(cache UploadCache) handleFunc {
 		}
 
 		// Enables the user to utilize the PATCH endpoint for uploading file data.
-		// The removal callback deletes an abandoned upload through the user's
-		// scoped filesystem, so eviction cannot follow a symlink out of scope.
-		uploadPath := r.URL.Path
-		cache.Register(file.RealPath(), uploadLength, func() error {
-			return d.user.Fs.Remove(uploadPath)
-		})
+		registerUpload(cache, d, file, uploadLength, uploadState{size: file.Size, modTime: file.ModTime})
 
 		basePath := "/" + strings.Trim(strings.TrimSpace(d.server.BaseURL), "/")
 		if basePath == "/" {
@@ -264,6 +273,14 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 		)
 	}
 
+	// Having created a file does not allow to modify what someone else has put
+	// there in the meantime. Neither may that be deleted with the upload.
+	state, ok := cache.GetState(file.RealPath())
+	unchanged := !ok || state.matches(file.Size, file.ModTime)
+	if !unchanged && !d.user.Perm.Modify {
+		return http.StatusForbidden, fmt.Errorf("%s has been changed since the upload was started", file.RealPath())
+	}
+
 	// Not O_APPEND, which ignores the offset: with several instances of the server
 	// that share an upload cache, only the offset keeps writes within the length.
 	openFile, err := d.user.Fs.OpenFile(r.URL.Path, os.O_WRONLY, d.settings.FileMode)
@@ -271,6 +288,13 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 		return http.StatusInternalServerError, fmt.Errorf("could not open file: %w", err)
 	}
 	defer openFile.Close()
+
+	completed := false
+	defer func() {
+		if info, err := openFile.Stat(); err == nil && unchanged && !completed {
+			registerUpload(cache, d, file, uploadLength, uploadState{size: info.Size(), modTime: info.ModTime()})
+		}
+	}()
 
 	_, err = openFile.Seek(uploadOffset, 0)
 	if err != nil {
@@ -310,6 +334,7 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 	w.Header().Set("Upload-Offset", strconv.FormatInt(newOffset, 10))
 
 	if newOffset >= uploadLength {
+		completed = true
 		cache.Complete(file.RealPath())
 		leave()
 		_ = d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user)
