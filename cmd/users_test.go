@@ -1,0 +1,91 @@
+package cmd
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/asdine/storm/v3"
+
+	"github.com/filebrowser/filebrowser/v2/settings"
+	"github.com/filebrowser/filebrowser/v2/share"
+	"github.com/filebrowser/filebrowser/v2/storage"
+	"github.com/filebrowser/filebrowser/v2/storage/bolt"
+	"github.com/filebrowser/filebrowser/v2/users"
+)
+
+// withTestStore runs fn with the storage in the database at path.
+func withTestStore(t *testing.T, path string, fn func(st *storage.Storage)) {
+	t.Helper()
+	db, err := storm.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, err := bolt.NewStorage(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn(st)
+}
+
+// newTestDatabase returns the path of a database with a user that has a share.
+func newTestDatabase(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	withTestStore(t, path, func(st *storage.Storage) {
+		if err := st.Settings.Save(&settings.Settings{Key: []byte("key"), MinimumPasswordLength: 1}); err != nil {
+			t.Fatal(err)
+		}
+		user := &users.User{
+			Username: "bob", Password: "hash", Scope: "/bob",
+			LockPassword: true, HideDotfiles: true, DateFormat: true, AceEditorTheme: "chrome",
+		}
+		if err := st.Users.Save(user); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Share.Save(&share.Link{Hash: "h", Path: "/", UserID: user.ID}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return path
+}
+
+func runCommand(t *testing.T, args ...string) {
+	t.Helper()
+	rootCmd.SetArgs(args)
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every update used to reset the fields whose flags were not given, among them
+// lockPassword and hideDotfiles, which restrict what the user can do.
+func TestUsersUpdateKeepsOtherFields(t *testing.T) {
+	path := newTestDatabase(t)
+
+	runCommand(t, "users", "update", "bob", "--locale", "de", "-d", path)
+	withTestStore(t, path, func(st *storage.Storage) {
+		user, err := st.Users.Get("", false, "bob")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user.Locale != "de" {
+			t.Errorf("locale = %q, want de", user.Locale)
+		}
+		if !user.LockPassword || !user.HideDotfiles || !user.DateFormat || user.AceEditorTheme != "chrome" {
+			t.Errorf("lockPassword = %v, hideDotfiles = %v, dateFormat = %v, aceEditorTheme = %q were changed",
+				user.LockPassword, user.HideDotfiles, user.DateFormat, user.AceEditorTheme)
+		}
+	})
+
+	runCommand(t, "users", "update", "bob", "--lockPassword=false", "--hideDotfiles=false", "--scope", "/other", "-d", path)
+	withTestStore(t, path, func(st *storage.Storage) {
+		user, err := st.Users.Get("", false, "bob")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user.LockPassword || user.HideDotfiles || user.Scope != "/other" {
+			t.Errorf("flags were ignored: %+v", user)
+		}
+	})
+}
