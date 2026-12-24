@@ -20,6 +20,7 @@ filebrowser config set [flags]
       --auth.header string               HTTP header for auth.method=proxy
       --auth.logoutPage string           url of custom logout page
       --auth.method string               authentication type (default "json")
+      --auth.trustedProxies strings      IP addresses or CIDR ranges to accept auth.header from, only the local host if empty
   -b, --baseURL string                   base url
       --branding.color string            set the theme color
       --branding.disableExternal         disable external links such as GitHub links

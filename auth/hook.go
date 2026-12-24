@@ -68,11 +68,7 @@ func (a *HookAuth) Auth(r *http.Request, usr users.Store, stg *settings.Settings
 	case "block":
 		return nil, os.ErrPermission
 	case "pass":
-		u, err := a.Users.Get(a.Server.Root, a.Server.FollowExternalSymlinks, a.Cred.Username)
-		if err != nil || !users.CheckPwd(a.Cred.Password, u.Password) {
-			return nil, os.ErrPermission
-		}
-		return u, nil
+		return checkCredentials(a.Users, a.Server, a.Cred.Username, a.Cred.Password)
 	default:
 		return nil, fmt.Errorf("invalid hook action: %s", action)
 	}
@@ -142,19 +138,10 @@ func (a *HookAuth) SaveUser() (*users.User, error) {
 
 		// create user with the provided credentials
 		d := &users.User{
-			Username:              a.Cred.Username,
-			Password:              pass,
-			Scope:                 a.Settings.Defaults.Scope,
-			Locale:                a.Settings.Defaults.Locale,
-			ViewMode:              a.Settings.Defaults.ViewMode,
-			SingleClick:           a.Settings.Defaults.SingleClick,
-			RedirectAfterCopyMove: a.Settings.Defaults.RedirectAfterCopyMove,
-			Sorting:               a.Settings.Defaults.Sorting,
-			Perm:                  a.Settings.Defaults.Perm,
-			Commands:              a.Settings.Defaults.Commands,
-			DateFormat:            a.Settings.Defaults.DateFormat,
-			HideDotfiles:          a.Settings.Defaults.HideDotfiles,
+			Username: a.Cred.Username,
+			Password: pass,
 		}
+		a.Settings.Defaults.ApplyProvisioned(d)
 		u = a.GetUser(d)
 
 		// A scope explicitly returned by the hook takes precedence over the
@@ -218,11 +205,13 @@ func (a *HookAuth) GetUser(d *users.User) *users.User {
 			Asc: a.Fields.GetBoolean("user.sorting.asc", d.Sorting.Asc),
 			By:  a.Fields.GetString("user.sorting.by", d.Sorting.By),
 		},
-		Commands:     a.Fields.GetArray("user.commands", d.Commands),
-		DateFormat:   a.Fields.GetBoolean("user.dateFormat", d.DateFormat),
-		HideDotfiles: a.Fields.GetBoolean("user.hideDotfiles", d.HideDotfiles),
-		Perm:         perms,
-		LockPassword: true,
+		Commands:       a.Fields.GetArray("user.commands", d.Commands),
+		Rules:          d.Rules,
+		AceEditorTheme: d.AceEditorTheme,
+		DateFormat:     a.Fields.GetBoolean("user.dateFormat", d.DateFormat),
+		HideDotfiles:   a.Fields.GetBoolean("user.hideDotfiles", d.HideDotfiles),
+		Perm:           perms,
+		LockPassword:   true,
 	}
 
 	return &user

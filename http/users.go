@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,20 @@ import (
 
 var (
 	NonModifiableFieldsForNonAdmin = []string{"Username", "Scope", "LockPassword", "Perm", "Commands", "Rules"}
+
+	// sensibleFields can only be changed by giving the current password.
+	sensibleFields = []string{"All", "Username", "Password", "Scope", "LockPassword", "Commands", "Perm", "Rules"}
 )
+
+// userFieldName returns the name of the field of users.User that a field in a
+// request stands for.
+func userFieldName(field string) string {
+	return cases.Title(language.English, cases.NoLower).String(field)
+}
+
+func isSensibleField(field string) bool {
+	return slices.Contains(sensibleFields, userFieldName(field))
+}
 
 type modifyUserRequest struct {
 	modifyRequest
@@ -36,19 +50,23 @@ func getUserID(r *http.Request) (uint, error) {
 	return uint(i), err
 }
 
-func getUser(_ http.ResponseWriter, r *http.Request) (*modifyUserRequest, error) {
+func getUser(w http.ResponseWriter, r *http.Request) (*modifyUserRequest, error) {
 	if r.Body == nil {
 		return nil, fberrors.ErrEmptyRequest
 	}
 
 	req := &modifyUserRequest{}
-	err := json.NewDecoder(r.Body).Decode(req)
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodySize)).Decode(req)
 	if err != nil {
 		return nil, err
 	}
 
 	if req.What != "user" {
 		return nil, fberrors.ErrInvalidDataType
+	}
+
+	if req.Data == nil {
+		return nil, fberrors.ErrEmptyRequest
 	}
 
 	return req, nil
@@ -104,7 +122,7 @@ var userGetHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	return renderJSON(w, r, u)
 })
 
-var userDeleteHandler = withSelfOrAdmin(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
+var userDeleteHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	if r.Body == nil {
 		return http.StatusBadRequest, fberrors.ErrEmptyRequest
 	}
@@ -113,7 +131,7 @@ var userDeleteHandler = withSelfOrAdmin(func(_ http.ResponseWriter, r *http.Requ
 		CurrentPassword string `json:"current_password"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodySize)).Decode(&body); err != nil {
 		return http.StatusBadRequest, err
 	}
 
@@ -177,6 +195,25 @@ var userPostHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *
 	return http.StatusCreated, nil
 })
 
+// replaceToken sends a new token to a user who changed their own password, which
+// ends all of their sessions but is not meant to end the one it was changed in.
+func replaceToken(w http.ResponseWriter, d *data) error {
+	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, d.user.ID)
+	if err != nil || user.Password == d.user.Password {
+		return err
+	}
+
+	token, err := createToken(d, user, d.token.Session, d.server.GetTokenExpirationTime(DefaultTokenExpirationTime))
+	if err != nil {
+		return err
+	}
+
+	// The one that was sent cannot be renewed anymore.
+	w.Header().Del("X-Renew-Token")
+	w.Header().Set("X-New-Token", token)
+	return nil
+}
+
 var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	req, err := getUser(w, r)
 	if err != nil {
@@ -184,22 +221,10 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	}
 
 	if d.settings.AuthMethod == auth.MethodJSONAuth {
-		var sensibleFields = map[string]struct{}{
-			"all":          {},
-			"username":     {},
-			"password":     {},
-			"scope":        {},
-			"lockPassword": {},
-			"commands":     {},
-			"perm":         {},
-		}
-
-		for _, field := range req.Which {
-			if _, ok := sensibleFields[strings.ToLower(field)]; ok {
-				if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
-					return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
-				}
-				break
+		// No fields at all stands for every one of them, like "all" does.
+		if len(req.Which) == 0 || slices.ContainsFunc(req.Which, isSensibleField) {
+			if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
+				return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
 			}
 		}
 	}
@@ -239,7 +264,7 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	}
 
 	for k, v := range req.Which {
-		v = cases.Title(language.English, cases.NoLower).String(v)
+		v = userFieldName(v)
 		req.Which[k] = v
 
 		if v == "Password" {
@@ -263,6 +288,12 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	err = d.store.Users.Update(req.Data, req.Which...)
 	if err != nil {
 		return http.StatusInternalServerError, err
+	}
+
+	if d.user.ID == req.Data.ID {
+		if err := replaceToken(w, d); err != nil {
+			return http.StatusInternalServerError, err
+		}
 	}
 
 	return http.StatusOK, nil

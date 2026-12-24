@@ -26,9 +26,14 @@ func Search(ctx context.Context,
 	scope = filepath.ToSlash(filepath.Clean(scope))
 	scope = path.Join("/", scope)
 
-	return afero.Walk(fs, scope, func(fPath string, f os.FileInfo, _ error) error {
+	return afero.Walk(fs, scope, func(fPath string, f os.FileInfo, err error) error {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
+		}
+		// Skip what cannot be read, such as a link that leads out of the scope.
+		// There is no information about it to report.
+		if err != nil {
+			return nil
 		}
 		fPath = filepath.ToSlash(filepath.Clean(fPath))
 		fPath = path.Join("/", fPath)

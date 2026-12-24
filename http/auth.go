@@ -1,6 +1,11 @@
 package fbhttp
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -21,7 +26,9 @@ import (
 const (
 	DefaultTokenExpirationTime = time.Hour * 2
 
-	maxAuthBodySize = 1 << 20 // 1 MiB
+	// maxJSONBodySize limits the JSON bodies that are open to more than just
+	// administrators, as these are decoded in memory.
+	maxJSONBodySize = 1 << 20 // 1 MiB
 )
 
 type userInfo struct {
@@ -41,7 +48,19 @@ type userInfo struct {
 
 type authToken struct {
 	User userInfo `json:"user"`
+	// Session identifies the login that the token stems from. A token keeps it
+	// when it is renewed, so that logging out ends all of them.
+	Session string `json:"sid"`
+	// Credential is derived from the password of the user, see credential. It
+	// makes the token invalid once that is changed.
+	Credential string `json:"credential"`
 	jwt.RegisteredClaims
+}
+
+// credential returns a value that changes along with the password of the user,
+// but does not give away anything about it nor its hash.
+func credential(key []byte, user *users.User) string {
+	return hex.EncodeToString(deriveKey(key, "credential", user.Password))
 }
 
 type extractor []string
@@ -64,6 +83,18 @@ func (e extractor) ExtractToken(r *http.Request) (string, error) {
 	}
 
 	return "", request.ErrNoTokenInRequest
+}
+
+// deriveKey returns a key for a single purpose, made from the one in the settings
+// and the parts that whatever it protects has to be bound to.
+func deriveKey(key []byte, purpose string, parts ...string) []byte {
+	mac := hmac.New(sha256.New, key)
+	for _, part := range append([]string{purpose}, parts...) {
+		// Include the length, so that no two lists of parts give the same input.
+		_ = binary.Write(mac, binary.BigEndian, uint64(len(part)))
+		_, _ = mac.Write([]byte(part))
+	}
+	return mac.Sum(nil)
 }
 
 func renewableErr(err error, r *http.Request, d *data, tk *authToken) bool {
@@ -96,11 +127,11 @@ func proxyAsserts(r *http.Request, d *data, id uint) bool {
 	}
 
 	proxy, ok := auther.(*fbAuth.ProxyAuth)
-	if !ok || proxy.Header == "" {
+	if !ok {
 		return false
 	}
 
-	username := r.Header.Get(proxy.Header)
+	username := proxy.Username(r)
 	if username == "" {
 		return false
 	}
@@ -134,9 +165,27 @@ func withUser(fn handleFunc) handleFunc {
 		}
 
 		d.user, err = d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, tk.User.ID)
+		if errors.Is(err, fberrors.ErrNotExist) {
+			return http.StatusUnauthorized, nil
+		}
 		if err != nil {
 			return http.StatusInternalServerError, err
 		}
+
+		if !hmac.Equal([]byte(tk.Credential), []byte(credential(d.settings.Key, d.user))) {
+			return http.StatusUnauthorized, nil
+		}
+
+		for _, id := range []string{tk.Session, tk.ID} {
+			revoked, err := d.store.Sessions.IsRevoked(id)
+			if err != nil {
+				return http.StatusInternalServerError, err
+			}
+			if revoked {
+				return http.StatusUnauthorized, nil
+			}
+		}
+		d.token = &tk
 
 		canonicalizeRequestPath(r)
 		return fn(w, r, d)
@@ -156,7 +205,7 @@ func withAdmin(fn handleFunc) handleFunc {
 func loginHandler(tokenExpireTime time.Duration) handleFunc {
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+			r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodySize)
 		}
 
 		auther, err := d.store.Auth.Get(d.settings.AuthMethod)
@@ -172,7 +221,7 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 			return http.StatusInternalServerError, err
 		}
 
-		return printToken(w, r, d, user, tokenExpireTime)
+		return printToken(w, r, d, user, rand.Text(), tokenExpireTime)
 	}
 }
 
@@ -190,7 +239,7 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 		return http.StatusBadRequest, nil
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodySize)
 
 	info := &signupBody{}
 	err := json.NewDecoder(r.Body).Decode(info)
@@ -206,17 +255,7 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 		Username: info.Username,
 	}
 
-	d.settings.Defaults.Apply(user)
-
-	// Users signed up via the signup handler should never become admins, even
-	// if that is the default permission.
-	user.Perm.Admin = false
-
-	// Self-registered users should not inherit execution capabilities from
-	// default settings, regardless of what the administrator has configured
-	// as the default. Execution rights must be explicitly granted by an admin.
-	user.Perm.Execute = false
-	user.Commands = []string{}
+	d.settings.Defaults.ApplyProvisioned(user)
 
 	pwd, err := users.ValidateAndHashPwd(info.Password, d.settings.MinimumPasswordLength)
 	if err != nil {
@@ -225,7 +264,15 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 
 	user.Password = pwd
 
-	derivedScope, err := d.settings.CreateUserHome(user, d.server.Root, false)
+	// Anyone can sign up. When the default scope is the root, which is how it is
+	// unless configured otherwise, they get a home directory regardless of
+	// CreateUserDir, and not access to the files of everyone else.
+	provisioning := *d.settings
+	if settings.IsRootScope(user.Scope) {
+		provisioning.CreateUserDir = true
+	}
+
+	derivedScope, err := provisioning.CreateUserHome(user, d.server.Root, false)
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -242,14 +289,53 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 	return http.StatusOK, nil
 }
 
+// renewGracePeriod is how long a token is still accepted after it was renewed.
+// Clients send requests in parallel, and share the token between tabs.
+var renewGracePeriod = time.Minute
+
 func renewHandler(tokenExpireTime time.Duration) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		w.Header().Set("X-Renew-Token", "false")
-		return printToken(w, r, d, d.user, tokenExpireTime)
+
+		err := d.store.Sessions.Revoke(d.token.ID, time.Now().Add(renewGracePeriod), d.token.ExpiresAt.Time)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+
+		return printToken(w, r, d, d.user, d.token.Session, tokenExpireTime)
 	})
 }
 
-func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.User, tokenExpirationTime time.Duration) (int, error) {
+// logoutHandler ends the session of the token that was sent, including all the
+// tokens it was renewed from or to.
+func logoutHandler(tokenExpireTime time.Duration) handleFunc {
+	return withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+		// None of its tokens is valid for longer than one that is issued now, or
+		// than the one that was sent if the setting has been lowered since.
+		expire := time.Now().Add(tokenExpireTime)
+		if d.token.ExpiresAt.After(expire) {
+			expire = d.token.ExpiresAt.Time
+		}
+
+		err := d.store.Sessions.Revoke(d.token.Session, time.Now(), expire)
+		return errToStatus(err), err
+	})
+}
+
+func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.User, session string, tokenExpirationTime time.Duration) (int, error) {
+	signed, err := createToken(d, user, session, tokenExpirationTime)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+
+	w.Header().Set("Content-Type", "text/plain")
+	if _, err := w.Write([]byte(signed)); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return 0, nil
+}
+
+func createToken(d *data, user *users.User, session string, tokenExpirationTime time.Duration) (string, error) {
 	claims := &authToken{
 		User: userInfo{
 			ID:                    user.ID,
@@ -265,22 +351,15 @@ func printToken(w http.ResponseWriter, _ *http.Request, d *data, user *users.Use
 			Username:              user.Username,
 			AceEditorTheme:        user.AceEditorTheme,
 		},
+		Session:    session,
+		Credential: credential(d.settings.Key, user),
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        rand.Text(),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(tokenExpirationTime)),
 			Issuer:    "File Browser",
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString(d.settings.Key)
-	if err != nil {
-		return http.StatusInternalServerError, err
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	if _, err := w.Write([]byte(signed)); err != nil {
-		return http.StatusInternalServerError, err
-	}
-	return 0, nil
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(d.settings.Key)
 }

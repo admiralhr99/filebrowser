@@ -92,7 +92,7 @@ func (u *User) Clean(baseScope string, followExternalSymlinks bool, fields ...st
 	if u.Fs == nil {
 		scope := u.Scope
 		scope = filepath.Join(baseScope, filepath.Join("/", scope))
-		u.Fs = files.NewFs(afero.NewOsFs(), scope, followExternalSymlinks)
+		u.Fs = files.NewFs(files.NewOsFs(), scope, followExternalSymlinks)
 	}
 
 	return nil

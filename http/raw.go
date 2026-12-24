@@ -113,6 +113,11 @@ func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 		return nil, err
 	}
 
+	// Special files have no content to archive and would fail the whole archive.
+	if files.IsSpecial(info.Mode()) {
+		return nil, nil
+	}
+
 	var archiveFiles []archives.FileInfo
 
 	if path != commonPath {
@@ -219,7 +224,7 @@ func rawDirHandler(w http.ResponseWriter, r *http.Request, d *data, file *files.
 func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo) (int, error) {
 	fd, err := file.Fs.Open(file.Path)
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return errToStatus(err), err
 	}
 	defer fd.Close()
 

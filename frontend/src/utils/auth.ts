@@ -116,12 +116,30 @@ export async function signup(username: string, password: string) {
 }
 
 export function logout(reason?: string) {
+  const authStore = useAuthStore();
+  if (authStore.jwt) {
+    // End the session on the server as well. This must neither hold up the
+    // logout nor be cancelled by leaving the page.
+    fetch(`${baseURL}/api/logout`, {
+      method: "POST",
+      headers: { "X-Auth": authStore.jwt },
+      keepalive: true,
+    }).catch(() => {});
+  }
+
+  localStorage.setItem("jwt", "");
+  leave(reason);
+}
+
+function leave(reason?: string) {
   document.cookie = "auth=; Max-Age=0; Path=/; SameSite=Strict;";
 
   const authStore = useAuthStore();
+  if (authStore.logoutTimer) {
+    clearTimeout(authStore.logoutTimer);
+  }
   authStore.clearUser();
 
-  localStorage.setItem("jwt", "");
   if (noAuth) {
     window.location.reload();
   } else if (logoutPage !== "/login") {
@@ -139,3 +157,20 @@ export function logout(reason?: string) {
     }
   }
 }
+
+// All tabs share a session, so follow the others when they replace or end it.
+window.addEventListener("storage", (event) => {
+  if (event.key !== "jwt") {
+    return;
+  }
+
+  if (event.newValue) {
+    parseToken(event.newValue);
+  } else if (
+    router.currentRoute.value.matched.some((record) => record.meta.requiresAuth)
+  ) {
+    leave();
+  } else {
+    useAuthStore().clearUser();
+  }
+});

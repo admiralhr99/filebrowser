@@ -60,3 +60,36 @@ func TestSubtitleFileHandlerConvertsSRTBreakTags(t *testing.T) {
 		t.Fatalf("WebVTT output = %q, want converted SRT <br> tags as line breaks", body)
 	}
 }
+
+// Regression for GHSA-448h-jr2h-3vhp: converting a subtitle loads and parses all
+// of it in memory, whatever its size.
+func TestSubtitleFileHandlerLimitsConversion(t *testing.T) {
+	cue := "1\n00:00:01,000 --> 00:00:02,000\ntext\n\n"
+	testCases := map[string]struct {
+		size   int
+		status int
+	}{
+		"small.srt": {len(cue), 0},
+		"large.srt": {maxSubtitleSize + 1, http.StatusRequestEntityTooLarge},
+		"large.ass": {maxSubtitleSize + 1, http.StatusRequestEntityTooLarge},
+		"large.ssa": {maxSubtitleSize + 1, http.StatusRequestEntityTooLarge},
+		// Not converted, hence streamed whatever its size.
+		"large.vtt": {maxSubtitleSize + 1, 0},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			content := strings.Repeat(cue, tc.size/len(cue)+1)[:tc.size]
+			if err := afero.WriteFile(fs, "/"+name, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := &files.FileInfo{Fs: fs, Path: "/" + name, Name: name}
+			req := httptest.NewRequest(http.MethodGet, "/"+name, http.NoBody)
+
+			status, _ := subtitleFileHandler(httptest.NewRecorder(), req, file)
+			if status != tc.status {
+				t.Errorf("status = %d, want %d", status, tc.status)
+			}
+		})
+	}
+}

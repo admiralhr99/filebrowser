@@ -55,14 +55,20 @@ func (a JSONAuth) Auth(r *http.Request, usr users.Store, _ *settings.Settings, s
 		}
 	}
 
-	u, err := usr.Get(srv.Root, srv.FollowExternalSymlinks, cred.Username)
+	return checkCredentials(usr, srv, cred.Username, cred.Password)
+}
+
+// checkCredentials returns the user with the given name if the password is
+// theirs. It takes as long for a name that does not exist as for one that does.
+func checkCredentials(usr users.Store, srv *settings.Server, username, password string) (*users.User, error) {
+	u, err := usr.Get(srv.Root, srv.FollowExternalSymlinks, username)
 
 	hash := dummyHash
 	if err == nil {
 		hash = u.Password
 	}
 
-	if !users.CheckPwd(cred.Password, hash) {
+	if !users.CheckPwd(password, hash) {
 		return nil, os.ErrPermission
 	}
 

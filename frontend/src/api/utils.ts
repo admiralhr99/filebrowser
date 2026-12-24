@@ -1,5 +1,5 @@
 import { useAuthStore } from "@/stores/auth";
-import { renew, logout } from "@/utils/auth";
+import { renew, logout, parseToken } from "@/utils/auth";
 import { baseURL } from "@/utils/constants";
 import { encodePath } from "@/utils/url";
 
@@ -25,11 +25,12 @@ export async function fetchURL(
   opts.headers = opts.headers || {};
 
   const { headers, ...rest } = opts;
+  const jwt = authStore.jwt;
   let res;
   try {
     res = await fetch(`${baseURL}${url}`, {
       headers: {
-        "X-Auth": authStore.jwt,
+        "X-Auth": jwt,
         ...headers,
       },
       ...rest,
@@ -53,8 +54,14 @@ export async function fetchURL(
       res.status
     );
 
-    if (auth && res.status == 401) {
-      logout();
+    if (auth && res.status == 401 && jwt === authStore.jwt) {
+      const stored = localStorage.getItem("jwt");
+      if (stored && stored !== jwt) {
+        // Another tab has replaced it while this one was suspended.
+        parseToken(stored);
+      } else {
+        logout();
+      }
     }
 
     throw error;

@@ -56,11 +56,25 @@ func keepUploadActive(cache UploadCache, filePath string) func() {
 	}
 }
 
+// enterUpload waits until no other request writes to the requested file. If one
+// arrives while this one has its turn, it stops waiting for the rest of its body.
+func enterUpload(w http.ResponseWriter, r *http.Request, d *data) (leave func(), err error) {
+	return tusGate.enter(r.Context(), d.user.FullPath(r.URL.Path), func() {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	})
+}
+
 func tusPostHandler(cache UploadCache) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if !d.user.Perm.Create || !d.Check(r.URL.Path) {
 			return http.StatusForbidden, nil
 		}
+
+		leave, err := enterUpload(w, r, d)
+		if err != nil {
+			return http.StatusLocked, err
+		}
+		defer leave()
 
 		file, err := files.NewFileInfo(&files.FileOptions{
 			Fs:         d.user.Fs,
@@ -202,6 +216,14 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 		return http.StatusBadRequest, fmt.Errorf("invalid upload offset")
 	}
 
+	// The offset and the length only hold for as long as no other request writes
+	// to the file, so all of what follows has to happen in this request's turn.
+	leave, err := enterUpload(w, r, d)
+	if err != nil {
+		return http.StatusLocked, err
+	}
+	defer leave()
+
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
 		Path:       r.URL.Path,
@@ -242,7 +264,9 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 		)
 	}
 
-	openFile, err := d.user.Fs.OpenFile(r.URL.Path, os.O_WRONLY|os.O_APPEND, d.settings.FileMode)
+	// Not O_APPEND, which ignores the offset: with several instances of the server
+	// that share an upload cache, only the offset keeps writes within the length.
+	openFile, err := d.user.Fs.OpenFile(r.URL.Path, os.O_WRONLY, d.settings.FileMode)
 	if err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("could not open file: %w", err)
 	}
@@ -287,6 +311,7 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 
 	if newOffset >= uploadLength {
 		cache.Complete(file.RealPath())
+		leave()
 		_ = d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user)
 	}
 
@@ -316,7 +341,9 @@ func tusDeleteHandler(cache UploadCache) handleFunc {
 			return http.StatusNotFound, err
 		}
 
-		err = d.user.Fs.RemoveAll(r.URL.Path)
+		err = withShareCleanup(d, r.URL.Path, func() error {
+			return d.user.Fs.RemoveAll(r.URL.Path)
+		})
 		if err != nil {
 			return errToStatus(err), err
 		}

@@ -44,6 +44,7 @@ func addConfigFlags(flags *pflag.FlagSet) {
 
 	flags.String("auth.method", string(auth.MethodJSONAuth), "authentication type")
 	flags.String("auth.header", "", "HTTP header for auth.method=proxy")
+	flags.StringSlice("auth.trustedProxies", nil, "IP addresses or CIDR ranges to accept auth.header from, only the local host if empty")
 	flags.String("auth.command", "", "command for auth.method=hook")
 	flags.String("auth.logoutPage", "", "url of custom logout page")
 
@@ -107,7 +108,24 @@ func getProxyAuth(flags *pflag.FlagSet, defaultAuther map[string]interface{}) (a
 		return nil, errors.New("you must set the flag 'auth.header' for method 'proxy'")
 	}
 
-	return &auth.ProxyAuth{Header: header}, nil
+	trustedProxies, err := flags.GetStringSlice("auth.trustedProxies")
+	if err != nil {
+		return nil, err
+	}
+
+	if proxies, ok := defaultAuther["trustedProxies"].([]interface{}); ok && !flags.Changed("auth.trustedProxies") {
+		for _, proxy := range proxies {
+			trustedProxies = append(trustedProxies, proxy.(string))
+		}
+	}
+
+	for _, proxy := range trustedProxies {
+		if _, err := auth.ParseTrustedProxy(proxy); err != nil {
+			return nil, fmt.Errorf("invalid value for flag 'auth.trustedProxies': %w", err)
+		}
+	}
+
+	return &auth.ProxyAuth{Header: header, TrustedProxies: trustedProxies}, nil
 }
 
 func getNoAuth() auth.Auther {

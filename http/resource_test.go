@@ -1,12 +1,14 @@
 package fbhttp
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/asdine/storm/v3"
@@ -105,7 +107,9 @@ func TestResourceCopyDoesNotDereferenceEscapingSymlink(t *testing.T) {
 func signToken(t *testing.T, perm users.Permissions, key []byte) string {
 	t.Helper()
 	claims := &authToken{
-		User: userInfo{ID: 1, Username: "u", Perm: perm},
+		User:       userInfo{ID: 1, Username: "u", Perm: perm},
+		Session:    "test",
+		Credential: credential(key, &users.User{Password: "pw"}),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
@@ -256,4 +260,76 @@ func TestResourcePostRunsUploadHooksForDirectories(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(userScope, "created")); err != nil {
 		t.Fatalf("expected directory to be created before its after hook, got %v", err)
 	}
+}
+
+// Regression for GHSA-c4fr-5f24-4wrj: overwriting a directory with an upload
+// used to fail and then run the failed-upload cleanup on it, recursively
+// deleting the tree without Perm.Delete and without checking the rules of its
+// descendants.
+func TestResourcePostCleanupOnlyRemovesNewFiles(t *testing.T) {
+	key := []byte("test-signing-key")
+	// Perm.Delete is deliberately false: the bug must not need it.
+	perm := users.Permissions{Create: true, Modify: true}
+
+	setup := func(t *testing.T) (string, func(path string, body io.Reader) int) {
+		t.Helper()
+		userScope := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(userScope, "team", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(userScope, "team", "sub", "keep.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(userScope, "file.txt"), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st := scopedUserStorage(t, userScope, perm, key)
+		return userScope, func(path string, body io.Reader) int {
+			req, _ := http.NewRequest(http.MethodPost, path+"?override=true", body)
+			req.Header.Set("X-Auth", signToken(t, perm, key))
+			rec := httptest.NewRecorder()
+			handle(resourcePostHandler(diskcache.NewNoOp()), "", st, &settings.Server{}).ServeHTTP(rec, req)
+			return rec.Code
+		}
+	}
+
+	t.Run("directory survives", func(t *testing.T) {
+		userScope, post := setup(t)
+		if code := post("/team", strings.NewReader("x")); code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400", code)
+		}
+		if _, err := os.Stat(filepath.Join(userScope, "team", "sub", "keep.txt")); err != nil {
+			t.Fatalf("VULNERABLE: directory tree deleted without Perm.Delete: %v", err)
+		}
+	})
+
+	t.Run("existing file survives a failed overwrite", func(t *testing.T) {
+		userScope, post := setup(t)
+		if code := post("/file.txt", iotest.ErrReader(io.ErrUnexpectedEOF)); code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", code)
+		}
+		if _, err := os.Stat(filepath.Join(userScope, "file.txt")); err != nil {
+			t.Fatalf("VULNERABLE: existing file deleted without Perm.Delete: %v", err)
+		}
+	})
+
+	t.Run("partial new file is removed", func(t *testing.T) {
+		userScope, post := setup(t)
+		if code := post("/new.txt", iotest.ErrReader(io.ErrUnexpectedEOF)); code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", code)
+		}
+		if _, err := os.Stat(filepath.Join(userScope, "new.txt")); !os.IsNotExist(err) {
+			t.Fatalf("partial upload left behind: %v", err)
+		}
+	})
+
+	t.Run("overwriting a file still works", func(t *testing.T) {
+		userScope, post := setup(t)
+		if code := post("/file.txt", strings.NewReader("new")); code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", code)
+		}
+		if data, _ := os.ReadFile(filepath.Join(userScope, "file.txt")); string(data) != "new" {
+			t.Fatalf("content = %q, want %q", data, "new")
+		}
+	})
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,11 +106,6 @@ func resourceDeleteHandler(fileCache FileCache) handleFunc {
 			return errToStatus(err), err
 		}
 
-		err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID)
-		if err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-		}
-
 		// delete thumbnails
 		err = delThumbs(r.Context(), fileCache, file)
 		if err != nil {
@@ -119,7 +113,9 @@ func resourceDeleteHandler(fileCache FileCache) handleFunc {
 		}
 
 		err = d.RunHook(func() error {
-			return d.user.Fs.RemoveAll(r.URL.Path)
+			return withShareCleanup(d, r.URL.Path, func() error {
+				return d.user.Fs.RemoveAll(r.URL.Path)
+			})
 		}, "delete", r.URL.Path, "", d.user)
 
 		if err != nil {
@@ -152,9 +148,16 @@ func resourcePostHandler(fileCache FileCache) handleFunc {
 			ReadHeader: d.server.TypeDetectionByHeader,
 			Checker:    d,
 		})
+		isNew := errors.Is(err, fs.ErrNotExist)
 		if err == nil {
 			if r.URL.Query().Get("override") != "true" {
 				return http.StatusConflict, nil
+			}
+
+			// A directory cannot be overwritten by a file. The write below would
+			// fail, so reject it before anything is touched.
+			if file.IsDir {
+				return http.StatusBadRequest, fmt.Errorf("cannot upload to a directory %s", r.URL.Path)
 			}
 
 			// Permission for overwriting the file
@@ -179,8 +182,12 @@ func resourcePostHandler(fileCache FileCache) handleFunc {
 			return nil
 		}, "upload", r.URL.Path, "", d.user)
 
-		if err != nil {
-			_ = d.user.Fs.RemoveAll(r.URL.Path)
+		// Discard the partial file of a failed upload, but only one this request
+		// created: removing anything that was there before is a deletion, which
+		// takes Perm.Delete and the descendant rule check. Remove, unlike
+		// RemoveAll, never recurses into a directory.
+		if err != nil && isNew {
+			_ = d.user.Fs.Remove(r.URL.Path)
 		}
 
 		return errToStatus(err), err
@@ -268,7 +275,14 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 		}
 
 		err = d.RunHook(func() error {
-			return patchAction(r.Context(), action, src, dst, d, fileCache)
+			patch := func() error {
+				return patchAction(r.Context(), action, src, dst, d, fileCache)
+			}
+			// A rename that only changes the case leaves the file where it was.
+			if action != "rename" || same {
+				return patch()
+			}
+			return withShareCleanup(d, src, patch)
 		}, action, src, dst, d.user)
 
 		return errToStatus(err), err
@@ -442,6 +456,10 @@ var resourceGetRecursiveHandler = withUser(func(w http.ResponseWriter, r *http.R
 	rootPath := r.URL.Path
 	if rootPath == "" {
 		rootPath = "/"
+	}
+
+	if !d.Check(rootPath) {
+		return http.StatusForbidden, nil
 	}
 
 	// Make sure the root itself exists and is a directory.

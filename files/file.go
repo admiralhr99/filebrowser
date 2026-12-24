@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -97,7 +98,7 @@ func NewFileInfo(opts *FileOptions) (*FileInfo, error) {
 			return file, nil
 		}
 
-		err = file.detectType(opts.Modify, opts.Content, true, opts.CalcImgRes)
+		err = file.detectType(opts.Checker, opts.Modify, opts.Content, true, opts.CalcImgRes)
 		if err != nil {
 			return nil, err
 		}
@@ -219,7 +220,7 @@ func (i *FileInfo) RealPath() string {
 	return i.Path
 }
 
-func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes bool) error {
+func (i *FileInfo) detectType(checker rules.Checker, modify, saveContent, readHeader bool, calcImgRes bool) error {
 	if IsNamedPipe(i.Mode) {
 		i.Type = "blob"
 		return nil
@@ -243,7 +244,7 @@ func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes b
 	switch {
 	case strings.HasPrefix(mimetype, "video"):
 		i.Type = "video"
-		i.detectSubtitles()
+		i.detectSubtitles(checker)
 		return nil
 	case strings.HasPrefix(mimetype, "audio"):
 		i.Type = "audio"
@@ -328,7 +329,7 @@ func (i *FileInfo) readFirstBytes() []byte {
 	return buffer[:n]
 }
 
-func (i *FileInfo) detectSubtitles() {
+func (i *FileInfo) detectSubtitles(checker rules.Checker) {
 	if i.Type != "video" {
 		return
 	}
@@ -361,6 +362,11 @@ func (i *FileInfo) detectSubtitles() {
 			i.addSubtitle(path.Join(parentDir, f.Name()))
 		}
 	}
+
+	// These may be in other directories, that the rules can deny on their own.
+	i.Subtitles = slices.DeleteFunc(i.Subtitles, func(fPath string) bool {
+		return !checker.Check(fPath)
+	})
 }
 
 func (i *FileInfo) loadSubtitles(subsPath, baseName string, recursive bool) {
@@ -460,7 +466,7 @@ func (i *FileInfo) readListing(checker rules.Checker, readHeader bool, calcImgRe
 			if isInvalidLink {
 				file.Type = "invalid_link"
 			} else {
-				err := file.detectType(true, false, readHeader, calcImgRes)
+				err := file.detectType(checker, true, false, readHeader, calcImgRes)
 				if err != nil {
 					return err
 				}

@@ -1,14 +1,14 @@
 ## Self-Registration (Signup)
 
-File Browser allows you to enable user self-registration (signup). This can be enabled via **Settings → Global Settings**, or with `filebrowser config set --signup`. Self-registered users inherit the configured **user defaults**, including the scope.
+File Browser allows you to enable user self-registration (signup). This can be enabled via **Settings → Global Settings**, or with `filebrowser config set --signup`. Self-registered users inherit the configured **user defaults**, except for administrator and command execution rights.
+
+If the default scope is the server's root, or `createUserDir` is enabled, each self-registered user gets a home directory of their own. If users are meant to share files, set the default scope to the directory they should share.
 
 > [!WARNING]
 >
-> By default, the user scope is the server's root, so a self-registered user could read,
-> modify, and delete every file File Browser serves. To prevent this, either:
->
-> a. Enable `createUserDir` so each user gets their own directory; or
-> b. If users are meant to share files, set the default scope to something other than the root.
+> Up to version 2.63.23, users who registered while the default scope was the server's root
+> and `createUserDir` was disabled got access to every file File Browser serves. They keep
+> their scope when you upgrade. Run `filebrowser users ls` and change it where necessary.
 
 ## Fail2ban
 

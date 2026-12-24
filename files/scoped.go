@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -99,8 +100,20 @@ func (s *ScopedFs) within(p string) (bool, error) {
 		return false, err
 	}
 
-	target := afero.FullBaseFsPath(s.base, p)
-	resolved, err := filepath.EvalSymlinks(target)
+	resolved, _, err := resolveTarget(afero.FullBaseFsPath(s.base, p))
+	if err != nil {
+		return false, err
+	}
+
+	return isWithin(root, resolved), nil
+}
+
+// resolveTarget resolves every symbolic link in target, an absolute on-disk
+// path, and returns where an operation on it would actually land: resolved is
+// the deepest part that exists, and rest the remainder that does not exist yet
+// (empty when target exists).
+func resolveTarget(target string) (resolved, rest string, err error) {
+	resolved, err = filepath.EvalSymlinks(target)
 	// When target does not resolve, work out where the operation would actually
 	// land. A non-existent regular path resolves to the file that would be
 	// created inside its containing directory, so walk up to the nearest
@@ -112,11 +125,11 @@ func (s *ScopedFs) within(p string) (bool, error) {
 		if fi, lerr := os.Lstat(target); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 			hops++
 			if hops > maxSymlinkHops {
-				return false, os.ErrPermission
+				return "", "", os.ErrPermission
 			}
 			dest, rerr := os.Readlink(target)
 			if rerr != nil {
-				return false, rerr
+				return "", "", rerr
 			}
 			if !filepath.IsAbs(dest) {
 				// Resolve the link relative to the directory that really contains
@@ -126,7 +139,7 @@ func (s *ScopedFs) within(p string) (bool, error) {
 				// because os.Lstat above already traversed it.
 				base, berr := filepath.EvalSymlinks(filepath.Dir(target))
 				if berr != nil {
-					return false, berr
+					return "", "", berr
 				}
 				dest = filepath.Join(base, dest)
 			}
@@ -136,14 +149,19 @@ func (s *ScopedFs) within(p string) (bool, error) {
 			if parent == target {
 				break
 			}
+			rest = filepath.Join(filepath.Base(target), rest)
 			target = parent
 		}
 		resolved, err = filepath.EvalSymlinks(target)
 	}
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
+	return resolved, rest, nil
+}
 
+// isWithin reports whether path, already resolved, is root or lies below it.
+func isWithin(root, path string) bool {
 	// Compare against root with a trailing separator so a sibling like
 	// "/srvother" is not treated as being inside "/srv". When root is itself the
 	// filesystem boundary (e.g. "/"), it already ends in a separator, so avoid
@@ -153,7 +171,46 @@ func (s *ScopedFs) within(p string) (bool, error) {
 		prefix += string(filepath.Separator)
 	}
 
-	return resolved == root || strings.HasPrefix(resolved, prefix), nil
+	return path == root || strings.HasPrefix(path, prefix)
+}
+
+// ResolvePath returns the on-disk path that name in fsys, a filesystem built by
+// NewFs, refers to once every symbolic link is resolved. Components that do not
+// exist yet are kept as they are.
+func ResolvePath(fsys afero.Fs, name string) (string, error) {
+	base := BasePath(fsys)
+	if base == nil {
+		return "", os.ErrInvalid
+	}
+
+	resolved, rest, err := resolveTarget(afero.FullBaseFsPath(base, name))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, rest), nil
+}
+
+// CanonicalPath returns the virtual path, "/"-separated and relative to the
+// root of fsys, that name refers to once every symbolic link is resolved. It
+// differs from name when a link inside the scope is an alias for another path
+// in it. ok is false when the path does not resolve or lands outside the scope,
+// in which case it has no other name within it.
+func CanonicalPath(fsys afero.Fs, name string) (canonical string, ok bool) {
+	root, err := ResolvePath(fsys, "/")
+	if err != nil {
+		return "", false
+	}
+
+	resolved, err := ResolvePath(fsys, name)
+	if err != nil || !isWithin(root, resolved) {
+		return "", false
+	}
+
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return "", false
+	}
+	return path.Join("/", filepath.ToSlash(rel)), true
 }
 
 func (s *ScopedFs) Create(name string) (afero.File, error) {

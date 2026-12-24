@@ -1,11 +1,17 @@
 package auth
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
@@ -152,5 +158,136 @@ func TestHookSaveUserRespectsExplicitScope(t *testing.T) {
 	}
 	if u.Scope != "/shared/team" {
 		t.Errorf("explicit hook scope should win, got %q", u.Scope)
+	}
+}
+
+// The hook cannot return rules, so a login must not touch those of the user.
+// They used to be dropped by any login that updated the user, which gave access
+// to all the paths an administrator had denied.
+func TestHookSaveUserKeepsOtherSettings(t *testing.T) {
+	t.Parallel()
+
+	denied := rules.Rule{Path: "/private"}
+	for name, fields := range map[string]map[string]string{
+		"fields":           {"user.locale": "es"},
+		"changed password": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockUserStore{users: map[string]*users.User{"alice": {
+				ID:             1,
+				Username:       "alice",
+				Password:       "not the hash of the password",
+				Scope:          "/alice",
+				Rules:          []rules.Rule{denied},
+				AceEditorTheme: "monokai",
+			}}}
+			u, err := newHookAuth(store, &settings.Settings{}, &settings.Server{}, "alice", fields).SaveUser()
+			if err != nil {
+				t.Fatalf("SaveUser error: %v", err)
+			}
+			if len(u.Rules) != 1 || u.Rules[0] != denied {
+				t.Errorf("VULNERABLE: rules = %v, want %v", u.Rules, denied)
+			}
+			if u.AceEditorTheme != "monokai" {
+				t.Errorf("editor theme = %q, want monokai", u.AceEditorTheme)
+			}
+		})
+	}
+}
+
+// Users provisioned by a hook must not get administrator or execution rights
+// from the defaults, like those created via signup or proxy auth, but only when
+// the hook grants them.
+func TestHookSaveUserRestrictsDefaults(t *testing.T) {
+	t.Parallel()
+
+	s := &settings.Settings{Defaults: settings.UserDefaults{
+		Locale:         "es",
+		AceEditorTheme: "monokai",
+		Perm:           users.Permissions{Admin: true, Execute: true, Create: true},
+		Commands:       []string{"id"},
+	}}
+	testCases := map[string]struct {
+		fields   map[string]string
+		perm     users.Permissions
+		commands []string
+	}{
+		"defaults": {map[string]string{}, users.Permissions{Create: true}, []string{}},
+		"execution granted by the hook": {
+			map[string]string{"user.perm.execute": "true", "user.commands": "git ls"},
+			users.Permissions{Create: true, Execute: true}, []string{"git", "ls"},
+		},
+		"administrator granted by the hook": {
+			map[string]string{"user.perm.admin": "true"},
+			users.Permissions{Admin: true, Execute: true, Create: true, Rename: true, Modify: true, Delete: true, Share: true, Download: true},
+			[]string{},
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockUserStore{users: make(map[string]*users.User)}
+			u, err := newHookAuth(store, s, &settings.Server{Root: t.TempDir()}, "alice", tc.fields).SaveUser()
+			if err != nil {
+				t.Fatalf("SaveUser error: %v", err)
+			}
+			if u.Perm != tc.perm {
+				t.Errorf("VULNERABLE: permissions = %+v, want %+v", u.Perm, tc.perm)
+			}
+			if !slices.Equal(u.Commands, tc.commands) {
+				t.Errorf("VULNERABLE: commands = %v, want %v", u.Commands, tc.commands)
+			}
+			if u.Locale != "es" || u.AceEditorTheme != "monokai" {
+				t.Errorf("other defaults were not applied: %+v", u)
+			}
+		})
+	}
+}
+
+// When the hook passes the decision on, looking up a name that does not exist
+// has to take as long as checking a wrong password, or the response time tells
+// which names do.
+func TestHookPassDoesNotRevealUsernames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell")
+	}
+
+	hash, err := users.HashPwd("right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &mockUserStore{users: map[string]*users.User{"alice": {Username: "alice", Password: hash}}}
+	script := writeHookScript(t, "echo hook.action=pass\n")
+
+	login := func(username, password string) (*users.User, time.Duration, error) {
+		body := `{"username":"` + username + `","password":"` + password + `"}`
+		req, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		start := time.Now()
+		u, err := (&HookAuth{Command: script}).Auth(req, store, &settings.Settings{}, &settings.Server{})
+		return u, time.Since(start), err
+	}
+
+	if u, _, err := login("alice", "right"); err != nil || u.Username != "alice" {
+		t.Errorf("valid login = %v, %v", u, err)
+	}
+
+	// Compare the fastest of a few, which is the least affected by other load.
+	fastest := func(username string) time.Duration {
+		best := time.Hour
+		for range 5 {
+			_, elapsed, err := login(username, "wrong")
+			if !errors.Is(err, os.ErrPermission) {
+				t.Errorf("error for %s = %v, want %v", username, err, os.ErrPermission)
+			}
+			best = min(best, elapsed)
+		}
+		return best
+	}
+	known, unknown := fastest("alice"), fastest("bob")
+	if unknown < known/2 {
+		t.Errorf("VULNERABLE: an unknown name takes %v, a known one %v", unknown, known)
 	}
 }

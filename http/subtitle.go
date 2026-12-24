@@ -2,6 +2,7 @@ package fbhttp
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -11,6 +12,11 @@ import (
 
 	"github.com/filebrowser/filebrowser/v2/files"
 )
+
+// maxSubtitleSize is the size up to which a subtitle is converted to WebVTT, as
+// that takes loading and parsing all of it in memory. It is the same limit that
+// applies to showing the content of a text file.
+const maxSubtitleSize = 10 << 20 // 10 MB
 
 var srtLineBreakTag = regexp.MustCompile(`(?i)<br(?:\s+[^>]*)?\s*/?>`)
 
@@ -46,20 +52,27 @@ func subtitleFileHandler(w http.ResponseWriter, r *http.Request, file *files.Fil
 
 	fd, err := file.Fs.Open(file.Path)
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return errToStatus(err), err
 	}
 	defer fd.Close()
 
 	// load subtitle for conversion to vtt
 	var sub *astisub.Subtitles
-	if strings.HasSuffix(file.Name, ".srt") {
-		content, readErr := io.ReadAll(fd)
+	isSRT := strings.HasSuffix(file.Name, ".srt")
+	if isSRT || strings.HasSuffix(file.Name, ".ass") || strings.HasSuffix(file.Name, ".ssa") {
+		content, readErr := io.ReadAll(io.LimitReader(fd, maxSubtitleSize+1))
 		if readErr != nil {
 			return http.StatusInternalServerError, readErr
 		}
-		sub, err = astisub.ReadFromSRT(bytes.NewReader(normalizeSRTLineBreaks(content)))
-	} else if strings.HasSuffix(file.Name, ".ass") || strings.HasSuffix(file.Name, ".ssa") {
-		sub, err = astisub.ReadFromSSA(fd)
+		if len(content) > maxSubtitleSize {
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("subtitle %s is too large to convert", file.Path)
+		}
+
+		if isSRT {
+			sub, err = astisub.ReadFromSRT(bytes.NewReader(normalizeSRTLineBreaks(content)))
+		} else {
+			sub, err = astisub.ReadFromSSA(bytes.NewReader(content))
+		}
 	}
 	if err != nil {
 		return http.StatusInternalServerError, err

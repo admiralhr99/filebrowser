@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/samber/lo"
@@ -57,5 +58,47 @@ func TestGetSettingsFollowExternalSymlinks(t *testing.T) {
 
 	if !ser.FollowExternalSymlinks {
 		t.Error("expected FollowExternalSymlinks to be persisted as true")
+	}
+}
+
+// TestGetSettingsTrustedProxies ensures that the auth.trustedProxies flag is
+// validated, persisted, and kept by a "config set" for something else.
+func TestGetSettingsTrustedProxies(t *testing.T) {
+	stored := &auth.ProxyAuth{Header: "X-User", TrustedProxies: []string{"10.0.0.1"}}
+	testCases := map[string]struct {
+		args []string
+		want []string // nil for an error
+	}{
+		"other setting":   {[]string{"--signup"}, []string{"10.0.0.1"}},
+		"other header":    {[]string{"--auth.header=X-Other"}, []string{"10.0.0.1"}},
+		"new list":        {[]string{"--auth.trustedProxies=10.0.0.2,fd00::/8"}, []string{"10.0.0.2", "fd00::/8"}},
+		"cleared":         {[]string{"--auth.trustedProxies="}, []string{}},
+		"new method":      {[]string{"--auth.method=proxy", "--auth.header=X-User"}, []string{}},
+		"invalid address": {[]string{"--auth.trustedProxies=proxy.local"}, nil},
+		"invalid range":   {[]string{"--auth.trustedProxies=10.0.0.0/33"}, nil},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			addConfigFlags(flags)
+			if err := flags.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+
+			set := &settings.Settings{AuthMethod: auth.MethodProxyAuth}
+			auther, err := getSettings(flags, set, &settings.Server{}, stored, false)
+			if tc.want == nil {
+				if err == nil {
+					t.Errorf("auther = %+v, want an error", auther)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := auther.(*auth.ProxyAuth).TrustedProxies; !slices.Equal(got, tc.want) {
+				t.Errorf("trusted proxies = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

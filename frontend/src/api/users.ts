@@ -1,4 +1,5 @@
 import { fetchURL, fetchJSON, StatusError } from "./utils";
+import { parseToken } from "@/utils/auth";
 
 export async function getAll() {
   return fetchJSON<IUser[]>(`/api/users`, {});
@@ -31,7 +32,7 @@ export async function update(
   which = ["all"],
   currentPassword: string | null = null
 ) {
-  await fetchURL(`/api/users/${user.id}`, {
+  const res = await fetchURL(`/api/users/${user.id}`, {
     method: "PUT",
     body: JSON.stringify({
       what: "user",
@@ -40,6 +41,12 @@ export async function update(
       data: user,
     }),
   });
+
+  // Changing the own password invalidates the token it was changed with.
+  const token = res.headers.get("X-New-Token");
+  if (token) {
+    parseToken(token);
+  }
 }
 
 export async function remove(
