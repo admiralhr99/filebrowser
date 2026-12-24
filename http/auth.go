@@ -188,6 +188,9 @@ func withUser(fn handleFunc) handleFunc {
 			}
 		}
 		d.token = &tk
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Time{}) // set by limitBody
+		}
 
 		canonicalizeRequestPath(r)
 		return fn(w, r, d)

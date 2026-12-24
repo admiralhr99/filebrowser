@@ -254,6 +254,9 @@ user created with the credentials from options "username" and "password".`,
 		srv := &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 60 * time.Second,
+			// Longer than what is common for reverse proxies, so that they do not
+			// use a connection that is just being closed.
+			IdleTimeout: 3 * time.Minute,
 		}
 
 		go func() {
