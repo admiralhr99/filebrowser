@@ -111,6 +111,7 @@ func addServerFlags(flags *pflag.FlagSet) {
 	flags.Bool("disablePreviewResize", false, "disable resize of image previews")
 	flags.Bool("disableExec", true, "disables Command Runner feature")
 	flags.Bool("disableCommandSandbox", false, "do not confine the commands of users to their scope (unsafe)")
+	flags.Bool("allowCommandNetwork", false, "let the commands of users access the network, including local services")
 	flags.Bool("disableTypeDetectionByHeader", false, "disables type detection by reading file headers")
 	flags.Bool("disableImageResolutionCalc", false, "disables image resolution calculation by reading image files")
 	flags.Bool("followExternalSymlinks", false, "follow symlinks whose target is outside the user scope (unsafe)")
@@ -253,6 +254,9 @@ user created with the credentials from options "username" and "password".`,
 		srv := &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 60 * time.Second,
+			// Longer than what is common for reverse proxies, so that they do not
+			// use a connection that is just being closed.
+			IdleTimeout: 3 * time.Minute,
 		}
 
 		go func() {
@@ -362,6 +366,10 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 
 	if v.IsSet("disableCommandSandbox") {
 		server.DisableCommandSandbox = v.GetBool("disableCommandSandbox")
+	}
+
+	if v.IsSet("allowCommandNetwork") {
+		server.AllowCommandNetwork = v.GetBool("allowCommandNetwork")
 	}
 
 	if v.IsSet("followExternalSymlinks") {
@@ -507,6 +515,7 @@ func quickSetup(v *viper.Viper, s *storage.Storage) error {
 		ImageResolutionCal:     !v.GetBool("disableImageResolutionCalc"),
 		FollowExternalSymlinks: v.GetBool("followExternalSymlinks"),
 		DisableCommandSandbox:  v.GetBool("disableCommandSandbox"),
+		AllowCommandNetwork:    v.GetBool("allowCommandNetwork"),
 	}
 
 	err = s.Settings.SaveServer(ser)

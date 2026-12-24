@@ -52,9 +52,15 @@ type tusTestFixture struct {
 	client *http.Client
 	token  string
 	scope  string
+	cache  *memoryUploadCache
 }
 
 func newTusTestFixture(t *testing.T) *tusTestFixture {
+	t.Helper()
+	return newTusTestFixtureFor(t, users.Permissions{Create: true, Modify: true})
+}
+
+func newTusTestFixtureFor(t *testing.T, perm users.Permissions) *tusTestFixture {
 	t.Helper()
 
 	root := t.TempDir()
@@ -64,7 +70,6 @@ func newTusTestFixture(t *testing.T) *tusTestFixture {
 	}
 
 	key := []byte("test-signing-key")
-	perm := users.Permissions{Create: true, Modify: true}
 	st := scopedUserStorage(t, userScope, perm, key)
 
 	cache := newMemoryUploadCache()
@@ -76,6 +81,7 @@ func newTusTestFixture(t *testing.T) *tusTestFixture {
 		client: srv.Client(),
 		token:  signToken(t, perm, key),
 		scope:  userScope,
+		cache:  cache,
 	}
 }
 

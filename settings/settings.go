@@ -64,6 +64,7 @@ type Server struct {
 	TokenExpirationTime    string `json:"tokenExpirationTime"`
 	FollowExternalSymlinks bool   `json:"followExternalSymlinks"`
 	DisableCommandSandbox  bool   `json:"disableCommandSandbox"`
+	AllowCommandNetwork    bool   `json:"allowCommandNetwork"`
 
 	// CaseInsensitiveFs is detected from Root at startup rather than
 	// configured, and tells the rule checker to match paths case-insensitively.

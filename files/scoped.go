@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,8 +18,16 @@ import (
 // base. It wraps an *afero.BasePathFs — which already provides the lexical
 // confinement — and adds a per-operation scope check on every call that would
 // dereference a symlink at the OS layer (open, stat, lstat, chmod, …).
+//
+// A link could be replaced between that check and the operation, by a command of
+// the user or by any other program with access to the directory. Hence, the
+// operation is then performed on the path that was checked, with all of its
+// links resolved, and relative to a handle of the base directory: see enter.
 type ScopedFs struct {
 	base *afero.BasePathFs
+	// parent is the filesystem that base is a directory of, if that is confined
+	// too. Whoever can change the files in there can also replace base.
+	parent *ScopedFs
 }
 
 var (
@@ -32,10 +41,11 @@ var (
 const maxSymlinkHops = 255
 
 func NewScopedFs(source afero.Fs, path string) *ScopedFs {
-	if s, ok := source.(*ScopedFs); ok {
-		source = s.base
+	parent, ok := source.(*ScopedFs)
+	if ok {
+		source = parent.base
 	}
-	return &ScopedFs{base: afero.NewBasePathFs(source, path).(*afero.BasePathFs)}
+	return &ScopedFs{base: afero.NewBasePathFs(source, path).(*afero.BasePathFs), parent: parent}
 }
 
 // NewFs builds a user filesystem rooted at path. When followExternal is true it
@@ -213,98 +223,297 @@ func CanonicalPath(fsys afero.Fs, name string) (canonical string, ok bool) {
 	return path.Join("/", filepath.ToSlash(rel)), true
 }
 
-func (s *ScopedFs) Create(name string) (afero.File, error) {
-	if err := s.guard(name); err != nil {
+// usesRoot tells whether operations are performed relative to a handle. Windows
+// is left out: os.Root refuses junctions, including those to mounted volumes,
+// which are not taken for links here. Creating links takes privileges there.
+const usesRoot = runtime.GOOS != "windows"
+
+// enter checks name like guard does. It returns a handle of the directory that
+// the operation has to stay in, which the caller closes, and the path of name in
+// there. No component of it is a link, so if one turns up it has been swapped in
+// since, and os.Root refuses to follow it to anywhere else.
+//
+// The last component is only resolved if follow is set. It is not for operations
+// that apply to a link itself.
+//
+// The directories on the way have to be readable: being allowed to enter them,
+// as with mode 0711, is not enough for os.Root.
+func (s *ScopedFs) enter(name string, follow bool) (root *os.Root, rel string, err error) {
+	base := afero.FullBaseFsPath(s.base, "/")
+	dir, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return nil, "", err
+	}
+
+	path := afero.FullBaseFsPath(s.base, name)
+	resolved, rest, err := resolveTarget(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if !isWithin(dir, resolved) {
+		return nil, "", os.ErrPermission
+	}
+
+	if !follow && path != base {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if resolved, rest, err = resolveTarget(filepath.Dir(path)); err != nil {
+				return nil, "", err
+			}
+			rest = filepath.Join(rest, filepath.Base(path))
+		}
+	}
+	target := filepath.Join(resolved, rest)
+	if !isWithin(dir, target) {
+		return nil, "", os.ErrPermission
+	}
+
+	// The base is a file when only that is shared.
+	if info, err := os.Lstat(dir); err != nil {
+		return nil, "", err
+	} else if !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+
+	if rel, err = filepath.Rel(dir, target); err != nil {
+		return nil, "", err
+	}
+	root, err = s.openRoot(dir)
+	return root, rel, err
+}
+
+// openRoot opens dir, a resolved path that is the base directory or contains it
+// if that is a file. It has to be inside of the parent.
+func (s *ScopedFs) openRoot(dir string) (*os.Root, error) {
+	if s.parent == nil {
+		return os.OpenRoot(dir)
+	}
+
+	parentDir, err := filepath.EvalSymlinks(afero.FullBaseFsPath(s.parent.base, "/"))
+	if err != nil {
 		return nil, err
 	}
-	return s.base.Create(name)
+	if !isWithin(parentDir, dir) {
+		return nil, os.ErrPermission
+	}
+	rel, err := filepath.Rel(parentDir, dir)
+	if err != nil {
+		return nil, err
+	}
+
+	parent, err := s.parent.openRoot(parentDir)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	return parent.OpenRoot(rel)
+}
+
+// do performs an operation on name, see enter. On systems without os.Root, that
+// is fallback.
+func (s *ScopedFs) do(name string, follow bool, op func(root *os.Root, rel string) error, fallback func() error) error {
+	if !usesRoot {
+		if err := s.guard(name); err != nil {
+			return err
+		}
+		return fallback()
+	}
+
+	root, rel, err := s.enter(name, follow)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return op(root, rel)
+}
+
+// scopedFile is a file with the name that it was opened by.
+type scopedFile struct {
+	*os.File
+	name string
+}
+
+func (f *scopedFile) Name() string { return f.name }
+
+func (s *ScopedFs) Create(name string) (afero.File, error) {
+	return s.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 }
 
 func (s *ScopedFs) Mkdir(name string, perm os.FileMode) error {
-	if err := s.guard(name); err != nil {
-		return err
-	}
-	return s.base.Mkdir(name, perm)
+	return s.do(name, false, func(root *os.Root, rel string) error {
+		if err := root.Mkdir(rel, perm.Perm()); err != nil {
+			return err
+		}
+		return addSticky(root, rel, perm)
+	}, func() error {
+		return s.base.Mkdir(name, perm)
+	})
 }
 
 func (s *ScopedFs) MkdirAll(path string, perm os.FileMode) error {
-	if err := s.guard(path); err != nil {
+	return s.do(path, true, func(root *os.Root, rel string) error {
+		if _, err := root.Stat(rel); err == nil {
+			return root.MkdirAll(rel, perm.Perm())
+		}
+		if err := root.MkdirAll(rel, perm.Perm()); err != nil {
+			return err
+		}
+		return addSticky(root, rel, perm)
+	}, func() error {
+		return s.base.MkdirAll(path, perm)
+	})
+}
+
+// addSticky sets the sticky bit of a new directory if it is part of perm. It is
+// the only one besides the permissions that creating a directory takes into
+// account, but os.Root does not accept any others.
+func addSticky(root *os.Root, dir string, perm os.FileMode) error {
+	if perm&os.ModeSticky == 0 {
+		return nil
+	}
+	info, err := root.Stat(dir)
+	if err != nil {
 		return err
 	}
-	return s.base.MkdirAll(path, perm)
+	return root.Chmod(dir, info.Mode()|os.ModeSticky)
 }
 
 func (s *ScopedFs) Open(name string) (afero.File, error) {
-	if err := s.guard(name); err != nil {
-		return nil, err
-	}
-	return s.base.Open(name)
+	return s.OpenFile(name, os.O_RDONLY, 0)
 }
 
-func (s *ScopedFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	if err := s.guard(name); err != nil {
+func (s *ScopedFs) OpenFile(name string, flag int, perm os.FileMode) (file afero.File, err error) {
+	err = s.do(name, true, func(root *os.Root, rel string) error {
+		f, err := openInRoot(root, rel, flag, perm.Perm())
+		if err != nil {
+			return err
+		}
+		file = &scopedFile{File: f, name: name}
+		return nil
+	}, func() (err error) {
+		file, err = s.base.OpenFile(name, flag, perm)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return s.base.OpenFile(name, flag, perm)
+	return file, nil
 }
 
 func (s *ScopedFs) Remove(name string) error {
-	if err := s.guard(name); err != nil {
-		return err
-	}
-	return s.base.Remove(name)
+	return s.do(name, false, func(root *os.Root, rel string) error {
+		return root.Remove(rel)
+	}, func() error {
+		return s.base.Remove(name)
+	})
 }
 
 func (s *ScopedFs) RemoveAll(path string) error {
-	if err := s.guard(path); err != nil {
-		return err
-	}
-	return s.base.RemoveAll(path)
+	return s.do(path, false, func(root *os.Root, rel string) error {
+		return root.RemoveAll(rel)
+	}, func() error {
+		return s.base.RemoveAll(path)
+	})
 }
 
 func (s *ScopedFs) Rename(oldname, newname string) error {
-	if err := s.guard(oldname); err != nil {
+	if !usesRoot {
+		if err := s.guard(oldname); err != nil {
+			return err
+		}
+		if err := s.guard(newname); err != nil {
+			return err
+		}
+		return s.base.Rename(oldname, newname)
+	}
+
+	from, oldRel, err := s.enter(oldname, false)
+	if err != nil {
 		return err
 	}
-	if err := s.guard(newname); err != nil {
+	defer from.Close()
+	to, newRel, err := s.enter(newname, false)
+	if err != nil {
 		return err
 	}
-	return s.base.Rename(oldname, newname)
+	defer to.Close()
+
+	// Both are the same directory, unless it was replaced in between. Then, there
+	// is nothing at the old path, or something that is in the scope as well.
+	return from.Rename(oldRel, newRel)
 }
 
-func (s *ScopedFs) Stat(name string) (os.FileInfo, error) {
-	if err := s.guard(name); err != nil {
+func (s *ScopedFs) Stat(name string) (info os.FileInfo, err error) {
+	err = s.do(name, true, func(root *os.Root, rel string) error {
+		checked, err := root.Stat(rel)
+		if err != nil {
+			return err
+		}
+		info = checked
+		if filepath.Base(rel) == filepath.Base(name) {
+			return nil
+		}
+
+		// It was opened by the name of what a link leads to, but has to be
+		// reported by its own. Wrapping it instead would break os.SameFile.
+		if info, err = s.base.Stat(name); err != nil {
+			return err
+		}
+		if !os.SameFile(info, checked) {
+			return os.ErrPermission
+		}
+		return nil
+	}, func() (err error) {
+		info, err = s.base.Stat(name)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return s.base.Stat(name)
+	return info, nil
 }
 
 func (s *ScopedFs) Name() string { return "ScopedFs" }
 
 func (s *ScopedFs) Chmod(name string, mode os.FileMode) error {
-	if err := s.guard(name); err != nil {
-		return err
-	}
-	return s.base.Chmod(name, mode)
+	return s.do(name, true, func(root *os.Root, rel string) error {
+		return root.Chmod(rel, mode)
+	}, func() error {
+		return s.base.Chmod(name, mode)
+	})
 }
 
 func (s *ScopedFs) Chown(name string, uid, gid int) error {
-	if err := s.guard(name); err != nil {
-		return err
-	}
-	return s.base.Chown(name, uid, gid)
+	return s.do(name, true, func(root *os.Root, rel string) error {
+		return root.Chown(rel, uid, gid)
+	}, func() error {
+		return s.base.Chown(name, uid, gid)
+	})
 }
 
 func (s *ScopedFs) Chtimes(name string, atime, mtime time.Time) error {
-	if err := s.guard(name); err != nil {
-		return err
-	}
-	return s.base.Chtimes(name, atime, mtime)
+	return s.do(name, true, func(root *os.Root, rel string) error {
+		return root.Chtimes(rel, atime, mtime)
+	}, func() error {
+		return s.base.Chtimes(name, atime, mtime)
+	})
 }
 
-func (s *ScopedFs) LstatIfPossible(name string) (os.FileInfo, bool, error) {
-	if err := s.guard(name); err != nil {
+func (s *ScopedFs) LstatIfPossible(name string) (info os.FileInfo, lstat bool, err error) {
+	err = s.do(name, false, func(root *os.Root, rel string) (err error) {
+		// The base directory is not known by its own name in there.
+		if rel == "." {
+			info, lstat, err = s.base.LstatIfPossible(name)
+			return err
+		}
+		info, err = root.Lstat(rel)
+		lstat = true
+		return err
+	}, func() (err error) {
+		info, lstat, err = s.base.LstatIfPossible(name)
+		return err
+	})
+	if err != nil {
 		return nil, false, err
 	}
-	return s.base.LstatIfPossible(name)
+	return info, lstat, nil
 }

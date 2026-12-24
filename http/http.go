@@ -3,6 +3,7 @@ package fbhttp
 import (
 	"io/fs"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/spf13/afero"
@@ -16,6 +17,22 @@ type modifyRequest struct {
 	What            string   `json:"what"`             // Answer to: what data type?
 	Which           []string `json:"which"`            // Answer to: which fields?
 	CurrentPassword string   `json:"current_password"` // Answer to: user logged password
+}
+
+// anonymousBodyTimeout is how long the body of a request may take that does not
+// come from a user. These are not larger than a password.
+const anonymousBodyTimeout = time.Minute
+
+// limitBody closes the connection if the body of a request takes too long, which
+// nobody would do otherwise, even if it is not needed. Once a user has been
+// authenticated, withUser lifts the limit, since uploads can take any time.
+func limitBody(next http.Handler, timeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func NewHandler(
@@ -94,5 +111,5 @@ func NewHandler(
 	public.PathPrefix("/dl").Handler(monkey(publicDlHandler, "/api/public/dl/")).Methods("GET")
 	public.PathPrefix("/share").Handler(monkey(publicShareHandler, "/api/public/share/")).Methods("GET")
 
-	return stripPrefix(server.BaseURL, r), nil
+	return limitBody(stripPrefix(server.BaseURL, r), anonymousBodyTimeout), nil
 }
