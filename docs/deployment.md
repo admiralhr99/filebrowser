@@ -23,9 +23,11 @@ An example filter configuration targeted at matching File Browser's logs.
 before = common.conf
 
 [Definition]
-datepattern = `^%%Y\/%%m\/%%d %%H:%%M:%%S`
-failregex   = `\/api\/login: 403 <HOST> *`
+datepattern = ^%%Y/%%m/%%d %%H:%%M:%%S
+failregex   = ^\s*/api/login: (?:403|429) <HOST>\s
 ```
+
+The address is that of the connection. If that is an internal one, as with a reverse proxy, it is taken from the `X-Forwarded-For` header, to which the proxy has to add the address of the client. If your proxy connects from a public address, enforce the ban there instead.
 
 ### Jail Configuration
 
