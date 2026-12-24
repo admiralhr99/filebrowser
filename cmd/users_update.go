@@ -70,6 +70,7 @@ options you want to change.`,
 			return err
 		}
 
+		oldScope := user.Scope
 		user.Scope = defaults.Scope
 		user.Locale = defaults.Locale
 		user.ViewMode = defaults.ViewMode
@@ -99,6 +100,10 @@ options you want to change.`,
 			}
 		}
 
+		if err := deleteSharesOfOldScope(st, oldScope, user); err != nil {
+			return err
+		}
+
 		err = st.Users.Update(user)
 		if err != nil {
 			return err
@@ -106,4 +111,12 @@ options you want to change.`,
 		printUsers([]*users.User{user})
 		return nil
 	}, storeOptions{}),
+}
+
+// deleteSharesOfOldScope deletes the shares of a user whose scope is changed.
+func deleteSharesOfOldScope(st *store, oldScope string, user *users.User) error {
+	if users.SameScope(oldScope, user.Scope) {
+		return nil
+	}
+	return st.Share.DeleteByUserID(user.ID)
 }

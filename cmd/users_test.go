@@ -77,6 +77,9 @@ func TestUsersUpdateKeepsOtherFields(t *testing.T) {
 			t.Errorf("lockPassword = %v, hideDotfiles = %v, dateFormat = %v, aceEditorTheme = %q were changed",
 				user.LockPassword, user.HideDotfiles, user.DateFormat, user.AceEditorTheme)
 		}
+		if links, err := st.Share.FindByUserID(user.ID); err != nil || len(links) != 1 {
+			t.Errorf("shares = %v, %v; want the one there was", links, err)
+		}
 	})
 
 	runCommand(t, "users", "update", "bob", "--lockPassword=false", "--hideDotfiles=false", "--scope", "/other", "-d", path)
@@ -87,6 +90,9 @@ func TestUsersUpdateKeepsOtherFields(t *testing.T) {
 		}
 		if user.LockPassword || user.HideDotfiles || user.Scope != "/other" {
 			t.Errorf("flags were ignored: %+v", user)
+		}
+		if links, _ := st.Share.All(); len(links) != 0 {
+			t.Errorf("VULNERABLE: shares of the old scope lead to files of the new one: %v", links)
 		}
 	})
 }

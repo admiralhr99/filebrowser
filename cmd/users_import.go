@@ -92,6 +92,10 @@ list or set it to 0.`,
 						return usernameConflictError(user.Username, conflictuous.ID, user.ID)
 					}
 				}
+
+				if err := deleteSharesOfOldScope(st, onDB.Scope, user); err != nil {
+					return err
+				}
 			} else {
 				// If it doesn't exist, set the ID to 0 to automatically get a new
 				// one that make sense in this DB.

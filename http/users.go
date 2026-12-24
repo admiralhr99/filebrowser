@@ -285,6 +285,18 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	if len(req.Which) == 0 || slices.Contains(req.Which, "Scope") {
+		old, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Data.ID)
+		if err != nil {
+			return errToStatus(err), err
+		}
+		if !users.SameScope(old.Scope, req.Data.Scope) {
+			if err := d.store.Share.DeleteByUserID(old.ID); err != nil {
+				return http.StatusInternalServerError, err
+			}
+		}
+	}
+
 	err = d.store.Users.Update(req.Data, req.Which...)
 	if err != nil {
 		return http.StatusInternalServerError, err
