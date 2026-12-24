@@ -1,7 +1,9 @@
 package files
 
 import (
+	"errors"
 	"os"
+	"syscall"
 
 	"github.com/spf13/afero"
 )
@@ -57,4 +59,39 @@ func refuseSpecial(name string) error {
 		return &os.PathError{Op: "open special file", Path: name, Err: os.ErrPermission}
 	}
 	return nil
+}
+
+// openInRoot is root.OpenFile for anything but special files. It tells by the
+// file it has opened, as the one at that path can be replaced at any time.
+func openInRoot(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
+	special := &os.PathError{Op: "open special file", Path: name, Err: os.ErrPermission}
+
+	file, err := root.OpenFile(name, flag|nonBlock, perm)
+	if errors.Is(err, syscall.EAGAIN) {
+		// Another program holds a lease on the file, such as Samba. Unlike others,
+		// regular files can be waited for.
+		if info, err := root.Stat(name); err != nil || IsSpecial(info.Mode()) {
+			return nil, special
+		}
+		file, err = root.OpenFile(name, flag, perm)
+	}
+	if errors.Is(err, syscall.ENXIO) {
+		return nil, special // There is nobody at the other end.
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := file.Stat()
+	if err == nil && IsSpecial(info.Mode()) {
+		err = special
+	}
+	if err == nil {
+		err = clearNonBlock(file)
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
