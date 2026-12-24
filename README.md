@@ -1,6 +1,6 @@
 > [!WARNING]
 > 
-> **File Browser is archived on 2026-09-01**. The last planned release has already shipped. There will be no further releases, bug fixes, or security fixes.   
+> **The [original project](https://github.com/filebrowser/filebrowser) was archived on 2026-09-01.** This fork fixes the security issues that were known until its latest [release](https://github.com/admiralhr99/filebrowser/releases). See the [changelog](CHANGELOG.md) for what changes when you upgrade from version 2.63.23.
 
 <p align="center">
   <img src="./branding/banner.png" width="550"/>

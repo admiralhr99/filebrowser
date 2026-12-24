@@ -70,9 +70,9 @@ You can do this by adding them in Settings > User Management > (edit user) > Com
 
 > [!NOTE]
 > 
-> If using Docker and you want to add a new command that is not in the base image then you will need to build a custom Docker image using `filebrowser/filebrowser` as a base image.  For example to add 7z:
+> If using Docker and you want to add a new command that is not in the base image then you will need to build a custom Docker image using `ghcr.io/admiralhr99/filebrowser:s6` as a base image. For example to add 7z:
 > 
 > ```docker
-> FROM filebrowser/filebrowser
-> RUN sudo apt install p7zip-full
+> FROM ghcr.io/admiralhr99/filebrowser:s6
+> RUN apk --no-cache add 7zip
 > ```
