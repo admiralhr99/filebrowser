@@ -8,7 +8,7 @@ These issues were found by a review of the whole code after version 2.64.0.
 
 ### ⚠ BREAKING CHANGES
 
-* **Commands of users** cannot use the network anymore. To allow it, use the flag `--allowCommandNetwork` or the environment variable `FB_ALLOW_COMMAND_NETWORK=true`, see [command execution](https://github.com/admiralhr99/filebrowser/blob/v2.65.0/docs/command-execution.md#interactive-shell). They end when the page is closed.
+* **Commands of users** cannot use the network anymore. To allow it, use the flag `--allowCommandNetwork` or the environment variable `FB_ALLOW_COMMAND_NETWORK=true`, see [command execution](https://github.com/admiralhr99/filebrowser/blob/v2.65.0/docs/command-execution.md#interactive-shell). They end when the page is closed. What they have started in the background ends along with them.
 * **Files** in a directory that the account of the server can enter but not read, such as one of someone else with the mode 0711, are not accessible anymore, not even by a share.
 
 ### Bug Fixes
@@ -17,6 +17,7 @@ These issues were found by a review of the whole code after version 2.64.0.
 * **files:** do not follow links that are swapped in after the check ([b083b40](https://github.com/admiralhr99/filebrowser/commit/b083b40ab48bf7dc02b41f63b9bc349787010ea5)), [GHSA-239w-m3h6-ch8v](https://github.com/advisories/GHSA-239w-m3h6-ch8v)
 * **http:** close connections that are not used ([4c896ca](https://github.com/admiralhr99/filebrowser/commit/4c896ca3e1984f00b180e0e4a7c78ce8d94fe1a2))
 * **img:** replace the unmaintained image library ([15f0302](https://github.com/admiralhr99/filebrowser/commit/15f0302626989825d0ac689f585a01572e621821)), [CVE-2023-36308](https://nvd.nist.gov/vuln/detail/CVE-2023-36308)
+* **sandbox:** end everything that a command has started ([59d0538](https://github.com/admiralhr99/filebrowser/commit/59d05383aff13b74027e7b8277011a9b7608b4d5)), [GHSA-hc8f-m8g5-8362](https://github.com/advisories/GHSA-hc8f-m8g5-8362)
 * **sandbox:** keep commands of users from affecting other processes ([5853ec1](https://github.com/admiralhr99/filebrowser/commit/5853ec12e81c540c1753b4e244d225306717eeae)), [GHSA-hc8f-m8g5-8362](https://github.com/advisories/GHSA-hc8f-m8g5-8362)
 * **sandbox:** keep commands of users off the network and other files ([a751dbb](https://github.com/admiralhr99/filebrowser/commit/a751dbb84a904835c63990c4c9e746964d9350dc)), [GHSA-hc8f-m8g5-8362](https://github.com/advisories/GHSA-hc8f-m8g5-8362)
 * **upload:** tie unfinished uploads to the file they have created ([c0b52d1](https://github.com/admiralhr99/filebrowser/commit/c0b52d128fe365266a4c0cda70e58753023dc320))
