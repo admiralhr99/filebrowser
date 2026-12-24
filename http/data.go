@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/spf13/afero"
-	"github.com/tomasen/realip"
 
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
@@ -134,8 +133,7 @@ func handle(fn handleFunc, prefix string, store *storage.Storage, server *settin
 		})
 
 		if status >= 400 || err != nil {
-			clientIP := realip.FromRequest(r)
-			log.Printf("%s: %v %s %v", r.URL.Path, status, clientIP, err)
+			logRequest(r, status, err)
 		}
 
 		if status != 0 {

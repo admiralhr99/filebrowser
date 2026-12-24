@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/filebrowser/filebrowser/v2/sandbox"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -96,7 +98,8 @@ func TestCommandsHandlerDoesNotUseShell(t *testing.T) {
 	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"echo"}}, "Commands"); err != nil {
 		t.Fatal(err)
 	}
-	connect := commandsServer(t, st, &settings.Server{Root: root, EnableExec: true}, key)
+	srv := &settings.Server{Root: root, EnableExec: true, DisableCommandSandbox: sandbox.Supported() != nil}
+	connect := commandsServer(t, st, srv, key)
 
 	for command, want := range map[string]string{
 		`echo "a b"  c`:             "a b c",
@@ -118,5 +121,99 @@ func TestCommandsHandlerDoesNotUseShell(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "pwned")); err == nil {
 			t.Fatalf("VULNERABLE: %s ran a command that is not allowed", command)
 		}
+	}
+}
+
+// Regression for GHSA-hc8f-m8g5-8362 and GHSA-3q2w-42mv-cph4: a command, as well
+// as any other that it starts, had access to all files of the server.
+func TestCommandsHandlerConfinesCommands(t *testing.T) {
+	if err := sandbox.Supported(); err != nil {
+		t.Skip(err)
+	}
+
+	key := []byte("test-signing-key")
+	root := t.TempDir()
+	for name, content := range map[string]string{"secret": "of others", "user/own": "of the user"} {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := rootedUserStorage(t, users.Permissions{Execute: true}, key, "/user")
+	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"cat", "find", "missing"}}, "Commands"); err != nil {
+		t.Fatal(err)
+	}
+
+	output := func(srv *settings.Server, command string) string {
+		conn, _ := commandsServer(t, st, srv, key)()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+			t.Fatal(err)
+		}
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+		return string(msg)
+	}
+
+	srv := &settings.Server{Root: root, EnableExec: true}
+	for command, want := range map[string]string{
+		"cat own":                        "of the user",
+		"find own -exec cat {} +":        "of the user",
+		"cat ../secret":                  "denied",
+		"cat " + root + "/secret":        "denied",
+		"find own -exec cat ../secret ;": "denied",
+		"missing":                        "not found",
+	} {
+		if got := output(srv, command); !strings.Contains(got, want) {
+			t.Errorf("%s: output = %q, want %q", command, got, want)
+		}
+	}
+
+	srv = &settings.Server{Root: root, EnableExec: true, DisableCommandSandbox: true}
+	if got := output(srv, "cat ../secret"); got != "of others" {
+		t.Errorf("output without the sandbox = %q, want the file", got)
+	}
+}
+
+// The errors were only read once the output had ended. A command that wrote more
+// of them than fit into a pipe before that blocked forever, and with it the
+// connection and the process.
+func TestCommandsHandlerReadsErrorsAndOutput(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh available")
+	}
+
+	key := []byte("test-signing-key")
+	root := t.TempDir()
+	script := "i=0; while [ $i -lt 2000 ]; do echo error-------------------------------------------------- >&2; i=$((i+1)); done; echo done"
+	if err := os.WriteFile(filepath.Join(root, "script"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := rootedUserStorage(t, users.Permissions{Execute: true}, key, "/")
+	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"sh"}}, "Commands"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &settings.Server{Root: root, EnableExec: true, DisableCommandSandbox: sandbox.Supported() != nil}
+	conn, _ := commandsServer(t, st, srv, key)()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("sh script")); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var last string
+	lines := 0
+	for ; last != "done"; lines++ {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("after %d lines: %v", lines, err)
+		}
+		last = string(msg)
+	}
+	if lines != 2001 {
+		t.Errorf("lines = %d, want 2001", lines)
 	}
 }

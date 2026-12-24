@@ -136,8 +136,8 @@ var userDeleteHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Requ
 	}
 
 	if d.settings.AuthMethod == auth.MethodJSONAuth {
-		if !users.CheckPwd(body.CurrentPassword, d.user.Password) {
-			return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
+		if status, err := checkOwnPassword(w, r, d, body.CurrentPassword); status != 0 {
+			return status, err
 		}
 	}
 
@@ -156,8 +156,8 @@ var userPostHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *
 	}
 
 	if d.settings.AuthMethod == auth.MethodJSONAuth {
-		if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
-			return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
+		if status, err := checkOwnPassword(w, r, d, req.CurrentPassword); status != 0 {
+			return status, err
 		}
 	}
 
@@ -223,8 +223,8 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	if d.settings.AuthMethod == auth.MethodJSONAuth {
 		// No fields at all stands for every one of them, like "all" does.
 		if len(req.Which) == 0 || slices.ContainsFunc(req.Which, isSensibleField) {
-			if !users.CheckPwd(req.CurrentPassword, d.user.Password) {
-				return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect
+			if status, err := checkOwnPassword(w, r, d, req.CurrentPassword); status != 0 {
+				return status, err
 			}
 		}
 	}
@@ -281,6 +281,18 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 		for _, f := range NonModifiableFieldsForNonAdmin {
 			if !d.user.Perm.Admin && v == f {
 				return http.StatusForbidden, nil
+			}
+		}
+	}
+
+	if len(req.Which) == 0 || slices.Contains(req.Which, "Scope") {
+		old, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Data.ID)
+		if err != nil {
+			return errToStatus(err), err
+		}
+		if !users.SameScope(old.Scope, req.Data.Scope) {
+			if err := d.store.Share.DeleteByUserID(old.ID); err != nil {
+				return http.StatusInternalServerError, err
 			}
 		}
 	}

@@ -102,3 +102,9 @@ func (u *User) Clean(baseScope string, followExternalSymlinks bool, fields ...st
 func (u *User) FullPath(path string) string {
 	return afero.FullBaseFsPath(files.BasePath(u.Fs), path)
 }
+
+// SameScope reports whether two scopes are the same directory. They can be
+// written in several ways, like "." and "/".
+func SameScope(a, b string) bool {
+	return filepath.Join("/", a) == filepath.Join("/", b)
+}

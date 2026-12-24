@@ -27,6 +27,7 @@ import (
 	"github.com/filebrowser/filebrowser/v2/frontend"
 	fbhttp "github.com/filebrowser/filebrowser/v2/http"
 	"github.com/filebrowser/filebrowser/v2/img"
+	"github.com/filebrowser/filebrowser/v2/sandbox"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -109,6 +110,7 @@ func addServerFlags(flags *pflag.FlagSet) {
 	flags.Bool("disableThumbnails", false, "disable image thumbnails")
 	flags.Bool("disablePreviewResize", false, "disable resize of image previews")
 	flags.Bool("disableExec", true, "disables Command Runner feature")
+	flags.Bool("disableCommandSandbox", false, "do not confine the commands of users to their scope (unsafe)")
 	flags.Bool("disableTypeDetectionByHeader", false, "disables type detection by reading file headers")
 	flags.Bool("disableImageResolutionCalc", false, "disables image resolution calculation by reading image files")
 	flags.Bool("followExternalSymlinks", false, "follow symlinks whose target is outside the user scope (unsafe)")
@@ -191,10 +193,9 @@ user created with the credentials from options "username" and "password".`,
 		}
 		setupLog(server.Log)
 
-		log.Println("NOTICE: File Browser is being wound down.")
-		log.Println("NOTICE: The project is archived on 2026-09-01, after which there will be no")
-		log.Println("NOTICE: further releases and no security fixes. Known unfixed issues are at")
-		log.Println("NOTICE: https://github.com/filebrowser/filebrowser/security/advisories")
+		log.Println("NOTICE: The File Browser project was archived on 2026-09-01. This version is")
+		log.Println("NOTICE: from a fork that fixes the security issues known until its release:")
+		log.Println("NOTICE: https://github.com/admiralhr99/filebrowser")
 
 		root, err := filepath.Abs(server.Root)
 		if err != nil {
@@ -359,6 +360,10 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 		server.EnableExec = !v.GetBool("disableExec")
 	}
 
+	if v.IsSet("disableCommandSandbox") {
+		server.DisableCommandSandbox = v.GetBool("disableCommandSandbox")
+	}
+
 	if v.IsSet("followExternalSymlinks") {
 		server.FollowExternalSymlinks = v.GetBool("followExternalSymlinks")
 	}
@@ -374,9 +379,23 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 
 	if server.EnableExec {
 		log.Println("WARNING: Command Runner feature enabled!")
-		log.Println("WARNING: This feature has known security vulnerabilities and should not")
-		log.Println("WARNING: you fully understand the risks involved. For more information")
+		log.Println("WARNING: This feature has known security risks and should not be used")
+		log.Println("WARNING: unless you fully understand the risks involved. For more information")
 		log.Println("WARNING: read https://github.com/filebrowser/filebrowser/issues/5199")
+
+		if server.DisableCommandSandbox {
+			log.Println("WARNING: The sandbox for commands is disabled. Users who can run any of them")
+			log.Println("WARNING: may have access to all files on the server, not just to their own.")
+		} else if err := sandbox.Supported(); err != nil {
+			log.Printf("WARNING: Users will not be able to run commands: %v", err)
+		}
+	}
+
+	server.PrivateFiles = []string{v.GetString("database")}
+	for _, file := range []string{v.ConfigFileUsed(), server.TLSKey} {
+		if file != "" {
+			server.PrivateFiles = append(server.PrivateFiles, file)
+		}
 	}
 
 	if server.FollowExternalSymlinks {
@@ -487,6 +506,7 @@ func quickSetup(v *viper.Viper, s *storage.Storage) error {
 		TypeDetectionByHeader:  !v.GetBool("disableTypeDetectionByHeader"),
 		ImageResolutionCal:     !v.GetBool("disableImageResolutionCalc"),
 		FollowExternalSymlinks: v.GetBool("followExternalSymlinks"),
+		DisableCommandSandbox:  v.GetBool("disableCommandSandbox"),
 	}
 
 	err = s.Settings.SaveServer(ser)

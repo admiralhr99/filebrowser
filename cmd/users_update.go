@@ -60,6 +60,9 @@ options you want to change.`,
 			Perm:                  user.Perm,
 			Sorting:               user.Sorting,
 			Commands:              user.Commands,
+			HideDotfiles:          user.HideDotfiles,
+			DateFormat:            user.DateFormat,
+			AceEditorTheme:        user.AceEditorTheme,
 		}
 
 		err = getUserDefaults(flags, &defaults, false)
@@ -67,6 +70,7 @@ options you want to change.`,
 			return err
 		}
 
+		oldScope := user.Scope
 		user.Scope = defaults.Scope
 		user.Locale = defaults.Locale
 		user.ViewMode = defaults.ViewMode
@@ -75,19 +79,14 @@ options you want to change.`,
 		user.Perm = defaults.Perm
 		user.Commands = defaults.Commands
 		user.Sorting = defaults.Sorting
-		user.LockPassword, err = flags.GetBool("lockPassword")
-		if err != nil {
-			return err
-		}
-
-		user.DateFormat, err = flags.GetBool("dateFormat")
-		if err != nil {
-			return err
-		}
-
-		user.HideDotfiles, err = flags.GetBool("hideDotfiles")
-		if err != nil {
-			return err
+		user.HideDotfiles = defaults.HideDotfiles
+		user.DateFormat = defaults.DateFormat
+		user.AceEditorTheme = defaults.AceEditorTheme
+		if flags.Changed("lockPassword") {
+			user.LockPassword, err = flags.GetBool("lockPassword")
+			if err != nil {
+				return err
+			}
 		}
 
 		if newUsername != "" {
@@ -101,6 +100,10 @@ options you want to change.`,
 			}
 		}
 
+		if err := deleteSharesOfOldScope(st, oldScope, user); err != nil {
+			return err
+		}
+
 		err = st.Users.Update(user)
 		if err != nil {
 			return err
@@ -108,4 +111,12 @@ options you want to change.`,
 		printUsers([]*users.User{user})
 		return nil
 	}, storeOptions{}),
+}
+
+// deleteSharesOfOldScope deletes the shares of a user whose scope is changed.
+func deleteSharesOfOldScope(st *store, oldScope string, user *users.User) error {
+	if users.SameScope(oldScope, user.Scope) {
+		return nil
+	}
+	return st.Share.DeleteByUserID(user.ID)
 }

@@ -2,6 +2,60 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.64.0](https://github.com/admiralhr99/filebrowser/releases/tag/v2.64.0) (2026-12-24)
+
+First release of this fork. It fixes the known security issues of version 2.63.23, the last release of the original project.
+
+### ⚠ BREAKING CHANGES
+
+* **Proxy authentication:** a proxy that is not on the same host, such as one in another container, has to be listed first: `filebrowser config set --auth.trustedProxies=<address or CIDR range>`. Until then, logins are refused with the status 403, and the log contains the address.
+* **Logins:** everyone has to log in again once. Too many wrong passwords are refused with the status 429. Behind a reverse proxy, this requires the `X-Forwarded-For` header to work well, see [deployment](https://github.com/admiralhr99/filebrowser/blob/v2.64.0/docs/deployment.md#brute-force-protection).
+* **Commands of users** only have access to the scope of the user. This requires Linux 6.2 or newer with Landlock, see [command execution](https://github.com/admiralhr99/filebrowser/blob/v2.64.0/docs/command-execution.md#interactive-shell). They do not support shell syntax such as pipes anymore.
+* **Hooks** that use a variable like `$FILE` within a script need a review, see [command execution](https://github.com/admiralhr99/filebrowser/blob/v2.64.0/docs/command-execution.md#hook-runner).
+* **Hook authentication** only grants new users administrator and execution rights if the hook sets them.
+* **Shares** are deleted when the file is deleted or renamed, or the scope of their owner changes. Copied download links of shares with a password expire like a login.
+* **Docker images** are published as `ghcr.io/admiralhr99/filebrowser`, and the default one is based on Alpine instead of BusyBox.
+
+Self-registered users of previous versions keep their scope. Check those with `.` or `/`, as they have access to all files.
+
+### Bug Fixes
+
+* **auth:** mark the cookie as secure on HTTPS ([6203e5c](https://github.com/admiralhr99/filebrowser/commit/6203e5c5d710ae4d9a02d3c0872df9f646688f1f))
+* **auth:** limit the attempts to guess a password ([fd3c617](https://github.com/admiralhr99/filebrowser/commit/fd3c617b2b77f5a98e0f45df8697c48ff1ccb6d7)), [GHSA-cm2r-rg7r-p7gg](https://github.com/advisories/GHSA-cm2r-rg7r-p7gg)
+* **auth:** end a token when it is renewed ([59e22c8](https://github.com/admiralhr99/filebrowser/commit/59e22c8df96b4c84342a7607f74e178462b26499)), [GHSA-7xwp-2cpp-p8r7](https://github.com/advisories/GHSA-7xwp-2cpp-p8r7)
+* **auth:** end sessions on logout and on a password change ([1ad9bfa](https://github.com/admiralhr99/filebrowser/commit/1ad9bfa4512c8e1d8eb973a674e4285635b221b0)), [GHSA-7xwp-2cpp-p8r7](https://github.com/advisories/GHSA-7xwp-2cpp-p8r7), [GHSA-v7vv-5wj2-gfcj](https://github.com/advisories/GHSA-v7vv-5wj2-gfcj)
+* **auth:** only accept the proxy header from trusted proxies ([4b17abe](https://github.com/admiralhr99/filebrowser/commit/4b17abeca45a408c4e73bbcd4e6b892072b95462)), [GHSA-xqp3-jq6g-x3qm](https://github.com/advisories/GHSA-xqp3-jq6g-x3qm)
+* **auth:** do not reveal usernames when a hook passes a login on ([51856ba](https://github.com/admiralhr99/filebrowser/commit/51856ba5e82fc4b7c76ea1dba44ad60a31346ac9))
+* **auth:** do not grant hook users default admin and execution rights ([19f07d1](https://github.com/admiralhr99/filebrowser/commit/19f07d14d2dde196d55b0931e257e5dd38dcd530))
+* **auth:** keep the rules of a user on a hook login ([13ccc52](https://github.com/admiralhr99/filebrowser/commit/13ccc523d863b4cca4ac01edef0d5d9222acfd25))
+* **cli:** back up the users that an import replaces ([50fc1f0](https://github.com/admiralhr99/filebrowser/commit/50fc1f00c9a4a7e8d31ec06b6f00c95e34cc05bb))
+* **cli:** keep the settings of a user that are not updated ([87c6c6a](https://github.com/admiralhr99/filebrowser/commit/87c6c6afc6d80fa7af28f5109861dbd0fca19608))
+* **commands:** read the errors of a command along with its output ([89c902f](https://github.com/admiralhr99/filebrowser/commit/89c902fc82d484fb77c1e3cc5fb1bae1a638b6af))
+* **commands:** confine the commands of users to their scope ([45628c4](https://github.com/admiralhr99/filebrowser/commit/45628c430449910ad894965f44d273db4fe001c7)), [GHSA-hc8f-m8g5-8362](https://github.com/advisories/GHSA-hc8f-m8g5-8362), [GHSA-3q2w-42mv-cph4](https://github.com/advisories/GHSA-3q2w-42mv-cph4)
+* **commands:** never run interactive commands through a shell ([55ce7c1](https://github.com/admiralhr99/filebrowser/commit/55ce7c10e8a052960f83ffc08a6db3d1d56a44a7)), [GHSA-8c9q-7855-wfxq](https://github.com/advisories/GHSA-8c9q-7855-wfxq)
+* **commands:** check permissions before accepting a WebSocket ([e5f0358](https://github.com/admiralhr99/filebrowser/commit/e5f0358f92a81276ebf509713d89e9fb52cb3359)), [GHSA-39cx-23x9-5c8p](https://github.com/advisories/GHSA-39cx-23x9-5c8p)
+* **docker:** use a base image that receives security fixes ([73aeee3](https://github.com/admiralhr99/filebrowser/commit/73aeee384d27062ca37558874626d9823811cd34))
+* **editor:** load the scripts of the editor from the server ([c04670b](https://github.com/admiralhr99/filebrowser/commit/c04670b1be19d530b72698a79b3c6227deffc246))
+* **files:** never open named pipes, sockets and devices ([b4c0fe4](https://github.com/admiralhr99/filebrowser/commit/b4c0fe443104786c23211699bcf40961a87ea02d)), [GHSA-8q5j-8wcr-8v2v](https://github.com/advisories/GHSA-8q5j-8wcr-8v2v)
+* **http:** limit the JSON bodies of user and share requests ([e6a531a](https://github.com/admiralhr99/filebrowser/commit/e6a531aab65d273a6682603ef3a02c412373151a))
+* **log:** do not let requests forge log entries ([ac072d2](https://github.com/admiralhr99/filebrowser/commit/ac072d29574e6f052c6c3869af5421212398cb6e))
+* **rules:** check the rules wherever a path is revealed ([5c8b949](https://github.com/admiralhr99/filebrowser/commit/5c8b949bc13e177540bc7e42a8b3af72122e0408))
+* **rules:** apply rules to the target of symbolic links ([6e14eca](https://github.com/admiralhr99/filebrowser/commit/6e14ecae4459b1977e824d906bafd68b71d6f5ed)), [GHSA-7w29-q235-57m9](https://github.com/advisories/GHSA-7w29-q235-57m9)
+* **runner:** do not run code contained in file names ([8bd8e20](https://github.com/admiralhr99/filebrowser/commit/8bd8e200ee1ff4f866a7ff0adce400b8f5b88003)), [GHSA-jvpw-637p-h3pw](https://github.com/advisories/GHSA-jvpw-637p-h3pw)
+* **search:** do not panic on links that lead out of the scope ([1650cdf](https://github.com/admiralhr99/filebrowser/commit/1650cdf4b2a65426cffc01046b59ba4f3e5c2b21))
+* **share:** delete the shares of a user whose scope is changed ([153fdfc](https://github.com/admiralhr99/filebrowser/commit/153fdfc724ab7e9330fef4941cfc69fb1a711294))
+* **share:** expire the tokens of password-protected shares ([d40e588](https://github.com/admiralhr99/filebrowser/commit/d40e58877f686c7a2032760174b1080a10c1ef6c)), [GHSA-3v48-283x-f2w4](https://github.com/advisories/GHSA-3v48-283x-f2w4)
+* **share:** delete the shares of deleted and renamed files ([7373835](https://github.com/admiralhr99/filebrowser/commit/7373835445184b25cc841c3920d1d66841c72dc1)), [GHSA-r6pg-pg54-rcr5](https://github.com/advisories/GHSA-r6pg-pg54-rcr5), [GHSA-m8v4-4w34-rrvf](https://github.com/advisories/GHSA-m8v4-4w34-rrvf)
+* **share:** purge every expired link without panicking ([1db686b](https://github.com/admiralhr99/filebrowser/commit/1db686bfa389a666133ca072b1501ee8801b9476))
+* **signup:** never give self-registered users the server root ([b3fd795](https://github.com/admiralhr99/filebrowser/commit/b3fd795aa40ec7fff38b438f5b2a3776f71dd9a4)), [GHSA-6759-996p-gpj6](https://github.com/advisories/GHSA-6759-996p-gpj6)
+* **subtitle:** limit the size of converted subtitles ([e395420](https://github.com/admiralhr99/filebrowser/commit/e3954201b843b3b05816c9598841ba9005f9f677)), [GHSA-448h-jr2h-3vhp](https://github.com/advisories/GHSA-448h-jr2h-3vhp)
+* **tus:** keep overlapping uploads within the declared length ([7dfe84f](https://github.com/admiralhr99/filebrowser/commit/7dfe84f2b6feeea52e6045342d47f2b513b0cd43)), [GHSA-4r8p-gqj2-mwgm](https://github.com/advisories/GHSA-4r8p-gqj2-mwgm)
+* **upload:** do not delete existing files or directories on a failed upload ([fa22ab6](https://github.com/admiralhr99/filebrowser/commit/fa22ab69fc09b9b374a2f81cad82749f590db42f)), [GHSA-c4fr-5f24-4wrj](https://github.com/advisories/GHSA-c4fr-5f24-4wrj)
+* **users:** ignore trailing dots in the names of home directories ([c6c3868](https://github.com/admiralhr99/filebrowser/commit/c6c38685c4785a702395f1e988642ea214770e42))
+* **users:** always require the current password to change a user ([9cd5088](https://github.com/admiralhr99/filebrowser/commit/9cd508843a9e2bf242a8f60c1bede545785bd72a))
+
+Go modules and npm packages with known vulnerabilities are updated.
+
 ## [2.63.23](https://github.com/filebrowser/filebrowser/compare/v2.63.22...v2.63.23) (2026-07-27)
 ## [2.63.22](https://github.com/filebrowser/filebrowser/compare/v2.63.21...v2.63.22) (2026-07-27)
 

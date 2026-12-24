@@ -41,11 +41,26 @@ Or you can use the web interface to manage them via **Settings** → **Global Se
 
 ## Interactive Shell
 
-Within File Browser you can toggle the shell (`< >` icon at the top right) and this will open a shell command window at the bottom of the screen. This functionality can be turned on using the environment variable `FB_DISABLE_EXEC=false` or the flag `--disable-exec=false`.
+Within File Browser you can toggle the shell (`< >` icon at the top right) and this will open a shell command window at the bottom of the screen. This functionality can be turned on using the environment variable `FB_DISABLE_EXEC=false` or the flag `--disableExec=false`.
 
 By default no commands are available as the command list is empty. To enable commands these need to either be done on a per-user basis (including for the Admin user).
 
-Commands are run directly and never by the shell from the settings, which would let `echo; other-command` run a command that is not in the list. Hence pipes, redirections and variables are not available. Keep in mind that many programs can start others or access any file on the server, so that allowing them amounts to giving full access to the account File Browser runs as.
+Commands are run directly and never by the shell from the settings, which would let `echo; other-command` run a command that is not in the list. Hence pipes, redirections and variables are not available. 
+Many programs can start others or access files besides those they are given. Therefore, each command runs in a sandbox, which also applies to whatever it starts:
+
+* It can read and change the files in the scope of the user. Apart from that, it can only read the programs and libraries of the system, i.e. `/usr`, `/bin`, `/lib`, `/nix/store` and a few files in `/etc`. If the command itself is somewhere else, like in `/opt`, that file can be read as well.
+* `HOME` and `TMPDIR` are set to a directory that is deleted once the command has finished. Of the other environment variables, only `PATH`, `LANG`, `LC_*`, `TZ` and `TERM` are passed on.
+* It cannot use `sudo` or other means to get more privileges.
+
+This has its limits:
+
+* The rules and the other permissions of the user do not apply to commands. A command can change all files in the scope.
+* The network is not restricted. A program like `curl` can reach services that are only meant to be available on the server or in its network, including Unix sockets such as that of Docker.
+* A command can find out whether a file exists, and change its mode, owner and times if the account that File Browser runs as can. Do not run File Browser as root.
+* Before Linux 6.12, a command can send signals to the server and other processes of the same account.
+* Nothing limits the memory, processing time and disk space that a command takes up.
+
+The sandbox requires Linux 6.2 or newer with Landlock, which most distributions enable by default. It also works in Docker. On other systems, commands fail. To run them without it, use the flag `--disableCommandSandbox` or the environment variable `FB_DISABLE_COMMAND_SANDBOX=true`. Then, being able to run commands amounts to having full access to the account File Browser runs as. Hooks are never confined, as only administrators can set them.
 
 You can do this by adding them in Settings > User Management > (edit user) > Commands or to *apply to all new users created from that point forward* they can be set in Settings > Global Settings
 
@@ -55,9 +70,9 @@ You can do this by adding them in Settings > User Management > (edit user) > Com
 
 > [!NOTE]
 > 
-> If using Docker and you want to add a new command that is not in the base image then you will need to build a custom Docker image using `filebrowser/filebrowser` as a base image.  For example to add 7z:
+> If using Docker and you want to add a new command that is not in the base image then you will need to build a custom Docker image using `ghcr.io/admiralhr99/filebrowser:s6` as a base image. For example to add 7z:
 > 
 > ```docker
-> FROM filebrowser/filebrowser
-> RUN sudo apt install p7zip-full
+> FROM ghcr.io/admiralhr99/filebrowser:s6
+> RUN apk --no-cache add 7zip
 > ```

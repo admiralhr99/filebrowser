@@ -57,7 +57,7 @@ list or set it to 0.`,
 				return userImportErr
 			}
 
-			err = marshal("users.backup.json", list)
+			err = marshal("users.backup.json", oldUsers)
 			if err != nil {
 				return err
 			}
@@ -91,6 +91,10 @@ list or set it to 0.`,
 					if conflictuous, err := st.Users.Get("", false, user.Username); err == nil {
 						return usernameConflictError(user.Username, conflictuous.ID, user.ID)
 					}
+				}
+
+				if err := deleteSharesOfOldScope(st, onDB.Scope, user); err != nil {
+					return err
 				}
 			} else {
 				// If it doesn't exist, set the ID to 0 to automatically get a new

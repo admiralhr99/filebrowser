@@ -1,6 +1,7 @@
 package share
 
 import (
+	"errors"
 	"time"
 
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
@@ -108,4 +109,23 @@ func (s *Storage) Save(l *Link) error {
 // Delete wraps a StorageBackend.Delete
 func (s *Storage) Delete(hash string) error {
 	return s.back.Delete(hash)
+}
+
+// DeleteByUserID deletes all the links of a user. Their paths are relative to
+// the scope of the user: once that changes, they lead to different files.
+func (s *Storage) DeleteByUserID(id uint) error {
+	links, err := s.back.FindByUserID(id)
+	if errors.Is(err, fberrors.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, link := range links {
+		if err := s.Delete(link.Hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }

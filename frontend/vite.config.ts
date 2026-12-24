@@ -1,9 +1,36 @@
+import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig } from "vite";
+import { gzipSync } from "node:zlib";
+import { defineConfig, type Plugin } from "vite";
 import vue from "@vitejs/plugin-vue";
 import VueI18nPlugin from "@intlify/unplugin-vue-i18n/vite";
 import legacy from "@vitejs/plugin-legacy";
 import { compression } from "vite-plugin-compression2";
+
+// aceAssets adds the modes, themes and so on that the editor loads when it needs
+// them, so that they do not have to come from another server. As the backend only
+// serves compressed scripts, the originals are left out: they take up 10 MB.
+function aceAssets(): Plugin {
+  const root = path.resolve(__dirname, "node_modules/ace-builds");
+  return {
+    name: "ace-assets",
+    apply: "build",
+    generateBundle() {
+      const { version } = JSON.parse(
+        readFileSync(path.join(root, "package.json"), "utf-8")
+      );
+      const cwd = path.join(root, "src-min-noconflict");
+      const pattern = "{{ext,mode,theme,worker}-*,snippets/*}.js";
+      for (const file of globSync(pattern, { cwd })) {
+        this.emitFile({
+          type: "asset",
+          fileName: `assets/ace-${version}/${file.replaceAll("\\", "/")}.gz`,
+          source: gzipSync(readFileSync(path.join(cwd, file)), { level: 9 }),
+        });
+      }
+    },
+  };
+}
 
 const plugins = [
   vue(),
@@ -14,6 +41,7 @@ const plugins = [
     // defaults already drop IE support
     targets: ["defaults"],
   }),
+  aceAssets(),
   compression({ include: /\.js$/, deleteOriginalAssets: false }),
 ];
 

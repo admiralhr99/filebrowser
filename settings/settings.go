@@ -63,11 +63,16 @@ type Server struct {
 	AuthHook               string `json:"authHook"`
 	TokenExpirationTime    string `json:"tokenExpirationTime"`
 	FollowExternalSymlinks bool   `json:"followExternalSymlinks"`
+	DisableCommandSandbox  bool   `json:"disableCommandSandbox"`
 
 	// CaseInsensitiveFs is detected from Root at startup rather than
 	// configured, and tells the rule checker to match paths case-insensitively.
 	// It is never persisted.
 	CaseInsensitiveFs bool `json:"-"`
+
+	// PrivateFiles are the files of the server itself, like the database, that
+	// commands of users must not get access to. It is never persisted.
+	PrivateFiles []string `json:"-"`
 }
 
 // Clean cleans any variables that might need cleaning.
