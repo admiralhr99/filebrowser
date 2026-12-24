@@ -14,7 +14,7 @@ First release of this fork. It fixes the known security issues of version 2.63.2
 * **Hooks** that use a variable like `$FILE` within a script need a review, see [command execution](https://github.com/admiralhr99/filebrowser/blob/v2.64.0/docs/command-execution.md#hook-runner).
 * **Hook authentication** only grants new users administrator and execution rights if the hook sets them.
 * **Shares** are deleted when the file is deleted or renamed, or the scope of their owner changes. Copied download links of shares with a password expire like a login.
-* **Docker images** are published as `ghcr.io/admiralhr99/filebrowser`.
+* **Docker images** are published as `ghcr.io/admiralhr99/filebrowser`, and the default one is based on Alpine instead of BusyBox.
 
 Self-registered users of previous versions keep their scope. Check those with `.` or `/`, as they have access to all files.
 
@@ -34,6 +34,7 @@ Self-registered users of previous versions keep their scope. Check those with `.
 * **commands:** confine the commands of users to their scope ([45628c4](https://github.com/admiralhr99/filebrowser/commit/45628c430449910ad894965f44d273db4fe001c7)), [GHSA-hc8f-m8g5-8362](https://github.com/advisories/GHSA-hc8f-m8g5-8362), [GHSA-3q2w-42mv-cph4](https://github.com/advisories/GHSA-3q2w-42mv-cph4)
 * **commands:** never run interactive commands through a shell ([55ce7c1](https://github.com/admiralhr99/filebrowser/commit/55ce7c10e8a052960f83ffc08a6db3d1d56a44a7)), [GHSA-8c9q-7855-wfxq](https://github.com/advisories/GHSA-8c9q-7855-wfxq)
 * **commands:** check permissions before accepting a WebSocket ([e5f0358](https://github.com/admiralhr99/filebrowser/commit/e5f0358f92a81276ebf509713d89e9fb52cb3359)), [GHSA-39cx-23x9-5c8p](https://github.com/advisories/GHSA-39cx-23x9-5c8p)
+* **docker:** use a base image that receives security fixes ([73aeee3](https://github.com/admiralhr99/filebrowser/commit/73aeee384d27062ca37558874626d9823811cd34))
 * **editor:** load the scripts of the editor from the server ([c04670b](https://github.com/admiralhr99/filebrowser/commit/c04670b1be19d530b72698a79b3c6227deffc246))
 * **files:** never open named pipes, sockets and devices ([b4c0fe4](https://github.com/admiralhr99/filebrowser/commit/b4c0fe443104786c23211699bcf40961a87ea02d)), [GHSA-8q5j-8wcr-8v2v](https://github.com/advisories/GHSA-8q5j-8wcr-8v2v)
 * **http:** limit the JSON bodies of user and share requests ([e6a531a](https://github.com/admiralhr99/filebrowser/commit/e6a531aab65d273a6682603ef3a02c412373151a))
