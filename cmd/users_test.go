@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -86,6 +87,35 @@ func TestUsersUpdateKeepsOtherFields(t *testing.T) {
 		}
 		if user.LockPassword || user.HideDotfiles || user.Scope != "/other" {
 			t.Errorf("flags were ignored: %+v", user)
+		}
+	})
+}
+
+// The backup used to contain the users that replace the ones in the database,
+// which hence were lost.
+func TestUsersImportBacksUpReplacedUsers(t *testing.T) {
+	path := newTestDatabase(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("new.json", []byte(`[{"username":"carol","password":"hash"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCommand(t, "users", "import", "new.json", "--replace", "-d", path)
+
+	var backup []*users.User
+	if err := unmarshal("users.backup.json", &backup); err != nil {
+		t.Fatal(err)
+	}
+	if len(backup) != 1 || backup[0].Username != "bob" {
+		t.Errorf("backup = %+v, want bob", backup)
+	}
+	withTestStore(t, path, func(st *storage.Storage) {
+		all, err := st.Users.Gets("", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].Username != "carol" {
+			t.Errorf("users = %+v, want carol", all)
 		}
 	})
 }

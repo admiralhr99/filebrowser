@@ -57,7 +57,7 @@ list or set it to 0.`,
 				return userImportErr
 			}
 
-			err = marshal("users.backup.json", list)
+			err = marshal("users.backup.json", oldUsers)
 			if err != nil {
 				return err
 			}
