@@ -2,12 +2,14 @@ package fbhttp
 
 import (
 	"bufio"
+	"bytes"
 	"log"
 	"net/http"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -21,6 +23,10 @@ const (
 	// wsMaxCommandSize is the size of the largest command that is accepted. The
 	// message is buffered in memory, without a limit by default.
 	wsMaxCommandSize = 64 << 10 // 64 KB
+
+	// wsMaxLineSize is the size of the longest line of output that is sent as
+	// one message. It has to be less than bufio.MaxScanTokenSize.
+	wsMaxLineSize = 32 << 10 // 32 KB
 )
 
 var upgrader = websocket.Upgrader{
@@ -106,16 +112,30 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 	}
 
 	cmd.Stderr = cmd.Stdout
+	isolateCommand(cmd)
 
 	if err := cmd.Start(); err != nil {
 		wsErr(conn, r, http.StatusInternalServerError, err)
 		return 0, nil
 	}
 
+	// Nobody else can end the command once the client is gone.
+	go func() {
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				killCommand(cmd)
+				return
+			}
+		}
+	}()
+
 	s := bufio.NewScanner(stdout)
+	s.Split(scanOutput)
 	for s.Scan() {
 		if err := conn.WriteMessage(websocket.TextMessage, s.Bytes()); err != nil {
 			log.Print(err)
+			killCommand(cmd)
+			break
 		}
 	}
 
@@ -125,6 +145,21 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 
 	return 0, nil
 })
+
+// scanOutput is bufio.ScanLines, but splits lines that are too long. The scanner
+// would stop at them, which blocks the command as soon as it writes any more.
+func scanOutput(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if len(data) <= wsMaxLineSize || bytes.IndexByte(data[:wsMaxLineSize+1], '\n') >= 0 {
+		return bufio.ScanLines(data, atEOF)
+	}
+	// Do not split characters either, since messages have to be valid by themselves.
+	for end := wsMaxLineSize; end > wsMaxLineSize-utf8.UTFMax; end-- {
+		if utf8.RuneStart(data[end]) {
+			return end, data[:end], nil
+		}
+	}
+	return wsMaxLineSize, data[:wsMaxLineSize], nil
+}
 
 // userCommand returns a command that a user has entered in the directory dir. It
 // is confined to the scope of the user: hardly any program only accesses the
