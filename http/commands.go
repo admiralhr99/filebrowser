@@ -2,7 +2,6 @@ package fbhttp
 
 import (
 	"bufio"
-	"io"
 	"log"
 	"net/http"
 	"os/exec"
@@ -106,18 +105,14 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 		return 0, nil
 	}
 
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		wsErr(conn, r, http.StatusInternalServerError, err)
-		return 0, nil
-	}
+	cmd.Stderr = cmd.Stdout
 
 	if err := cmd.Start(); err != nil {
 		wsErr(conn, r, http.StatusInternalServerError, err)
 		return 0, nil
 	}
 
-	s := bufio.NewScanner(io.MultiReader(stdout, stderr))
+	s := bufio.NewScanner(stdout)
 	for s.Scan() {
 		if err := conn.WriteMessage(websocket.TextMessage, s.Bytes()); err != nil {
 			log.Print(err)

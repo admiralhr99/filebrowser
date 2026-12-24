@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -175,5 +176,44 @@ func TestCommandsHandlerConfinesCommands(t *testing.T) {
 	srv = &settings.Server{Root: root, EnableExec: true, DisableCommandSandbox: true}
 	if got := output(srv, "cat ../secret"); got != "of others" {
 		t.Errorf("output without the sandbox = %q, want the file", got)
+	}
+}
+
+// The errors were only read once the output had ended. A command that wrote more
+// of them than fit into a pipe before that blocked forever, and with it the
+// connection and the process.
+func TestCommandsHandlerReadsErrorsAndOutput(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh available")
+	}
+
+	key := []byte("test-signing-key")
+	root := t.TempDir()
+	script := "i=0; while [ $i -lt 2000 ]; do echo error-------------------------------------------------- >&2; i=$((i+1)); done; echo done"
+	if err := os.WriteFile(filepath.Join(root, "script"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := rootedUserStorage(t, users.Permissions{Execute: true}, key, "/")
+	if err := st.Users.Update(&users.User{ID: 1, Commands: []string{"sh"}}, "Commands"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &settings.Server{Root: root, EnableExec: true, DisableCommandSandbox: sandbox.Supported() != nil}
+	conn, _ := commandsServer(t, st, srv, key)()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("sh script")); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var last string
+	lines := 0
+	for ; last != "done"; lines++ {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("after %d lines: %v", lines, err)
+		}
+		last = string(msg)
+	}
+	if lines != 2001 {
+		t.Errorf("lines = %d, want 2001", lines)
 	}
 }
