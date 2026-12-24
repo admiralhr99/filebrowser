@@ -1,3 +1,5 @@
+import { version as aceVersion } from "ace-builds/package.json";
+
 const name: string = window.FileBrowser.Name || "File Browser";
 const disableExternal: boolean = window.FileBrowser.DisableExternal;
 const disableUsedPercentage: boolean = window.FileBrowser.DisableUsedPercentage;
@@ -7,6 +9,11 @@ const recaptcha: string = window.FileBrowser.ReCaptcha;
 const recaptchaKey: string = window.FileBrowser.ReCaptchaKey;
 const signup: boolean = window.FileBrowser.Signup;
 const version: string = window.FileBrowser.Version;
+// The modes, themes and so on that the editor loads when it needs them. The
+// aceAssets plugin in vite.config.ts provides them.
+const aceBasePath: string = import.meta.env.DEV
+  ? "/node_modules/ace-builds/src-min-noconflict"
+  : `${staticURL}/assets/ace-${aceVersion}`;
 const logoURL = `${staticURL}/img/logo.svg`;
 const noAuth: boolean = window.FileBrowser.NoAuth;
 const authMethod = window.FileBrowser.AuthMethod;
@@ -27,6 +34,7 @@ export {
   disableUsedPercentage,
   baseURL,
   logoURL,
+  aceBasePath,
   recaptcha,
   recaptchaKey,
   signup,
