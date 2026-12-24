@@ -81,14 +81,14 @@ func TestSupervisorRestrictsSignals(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for _, process := range []int{own, child} {
-		for state := ""; state != "Z"; state, _, _ = processState(process) {
+		for p, _ := readProcess(process); p.state != "Z"; p, _ = readProcess(process) {
 			if time.Now().After(deadline) {
 				t.Fatalf("process %d has not been killed", process)
 			}
 			time.Sleep(time.Millisecond)
 		}
 	}
-	if state, _, err := processState(mixed); err != nil || state == "Z" {
-		t.Errorf("another process has been killed: %q, %v", state, err)
+	if p, err := readProcess(mixed); err != nil || p.state == "Z" {
+		t.Errorf("another process has been killed: %q, %v", p.state, err)
 	}
 }

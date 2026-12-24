@@ -139,7 +139,7 @@ var commandsHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *d
 		}
 	}
 
-	if err := cmd.Wait(); err != nil {
+	if err := waitCommand(cmd); err != nil {
 		wsErr(conn, r, http.StatusInternalServerError, err)
 	}
 

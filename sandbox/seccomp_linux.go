@@ -163,6 +163,9 @@ func callFilter(arch architecture, supervisor, network, signals bool) []unix.Soc
 	f.on(fail(unix.EOPNOTSUPP), attributeCalls...)
 	f.on(fail(unix.ENOSYS), unavailableCalls...)
 	f.on(fail(unix.ENOSYS), arch.denied...)
+	// EndSession relies on the session. This tells programs that they have a new
+	// one, since they usually only want to be independent of the terminal.
+	f.on(fail(0), unix.SYS_SETSID)
 
 	// Zero is the process itself.
 	for call, arg := range processCalls {

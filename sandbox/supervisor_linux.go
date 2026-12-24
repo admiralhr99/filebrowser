@@ -202,7 +202,7 @@ func (s *supervisor) signal(process int) error {
 // are part of the command. The kernel must not do that, since a process can join
 // the group of the server after this has been checked.
 func (s *supervisor) signalGroup(group int, signal unix.Signal) error {
-	processes, err := processGroup(group)
+	processes, err := findProcesses(func(p process) bool { return p.group == group })
 	if err != nil {
 		return err
 	}
@@ -213,8 +213,8 @@ func (s *supervisor) signalGroup(group int, signal unix.Signal) error {
 			_ = unix.Close(handle)
 		}
 	}()
-	for _, process := range processes {
-		handle, err := unix.PidfdOpen(process, 0)
+	for _, p := range processes {
+		handle, err := unix.PidfdOpen(p.id, 0)
 		if errors.Is(err, unix.ESRCH) {
 			continue
 		}
@@ -222,7 +222,7 @@ func (s *supervisor) signalGroup(group int, signal unix.Signal) error {
 			return err
 		}
 		handles = append(handles, handle)
-		if err := s.owns(process); err != nil && !errors.Is(err, unix.ESRCH) {
+		if err := s.owns(p.id); err != nil && !errors.Is(err, unix.ESRCH) {
 			return err
 		}
 	}
@@ -251,14 +251,20 @@ func (s *supervisor) owns(process int) error {
 		return nil
 	}
 	// One that has ended has no environment anymore, but signals do not matter.
-	if state, _, err := processState(process); err == nil && state == "Z" {
+	if p, err := readProcess(process); err == nil && p.state == "Z" {
 		return nil
 	}
 	return unix.EPERM
 }
 
-// processGroup returns the processes in a group.
-func processGroup(group int) ([]int, error) {
+// process is an entry of /proc.
+type process struct {
+	id, group, session int
+	state              string
+}
+
+// findProcesses returns the processes that match.
+func findProcesses(match func(process) bool) ([]process, error) {
 	proc, err := os.Open("/proc")
 	if err != nil {
 		return nil, err
@@ -269,28 +275,29 @@ func processGroup(group int) ([]int, error) {
 		return nil, err
 	}
 
-	var processes []int
+	var processes []process
 	for _, name := range names {
-		process, err := strconv.Atoi(name)
+		id, err := strconv.Atoi(name)
 		if err != nil {
 			continue
 		}
-		if _, g, err := processState(process); err == nil && g == group {
-			processes = append(processes, process)
+		if p, err := readProcess(id); err == nil && match(p) {
+			processes = append(processes, p)
 		}
 	}
 	return processes, nil
 }
 
-func processState(process int) (state string, group int, err error) {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", process))
+func readProcess(id int) (process, error) {
+	p := process{id: id}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", id))
 	if err != nil {
-		return "", 0, err
+		return p, err
 	}
 	// The name, which is in parentheses, can contain anything.
 	var parent int
-	_, err = fmt.Sscan(string(stat[bytes.LastIndexByte(stat, ')')+1:]), &state, &parent, &group)
-	return state, group, err
+	_, err = fmt.Sscan(string(stat[bytes.LastIndexByte(stat, ')')+1:]), &p.state, &parent, &p.group, &p.session)
+	return p, err
 }
 
 func (s *supervisor) chmod(n *notification, dir int, path uint64, mode uint32, flags int) error {

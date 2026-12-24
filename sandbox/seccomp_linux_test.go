@@ -78,6 +78,7 @@ func TestCallFilter(t *testing.T) {
 			t.Errorf("another architecture = %#x", got)
 		}
 		check("x32", kill, x32Bit|unix.SYS_READ)
+		check("new session", fails(0), unix.SYS_SETSID)
 		for _, call := range []uint32{unix.SYS_READ, unix.SYS_OPENAT, unix.SYS_EXECVE, unix.SYS_FCHMOD, unix.SYS_FCHOWN, unix.SYS_FSETXATTR} {
 			check("ordinary call", allow, call)
 		}

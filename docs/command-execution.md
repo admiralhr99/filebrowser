@@ -45,7 +45,7 @@ Within File Browser you can toggle the shell (`< >` icon at the top right) and t
 
 By default no commands are available as the command list is empty. To enable commands these need to either be done on a per-user basis (including for the Admin user).
 
-Commands are run directly and never by the shell from the settings, which would let `echo; other-command` run a command that is not in the list. Hence pipes, redirections and variables are not available. A command ends, along with what it has started, when the page is closed.
+Commands are run directly and never by the shell from the settings, which would let `echo; other-command` run a command that is not in the list. Hence pipes, redirections and variables are not available. A command ends when the page is closed. What it has started in the background ends along with it.
 Many programs can start others or access files besides those they are given. Therefore, each command runs in a sandbox, which also applies to whatever it starts:
 
 * It can read and change the files in the scope of the user. Apart from that, it can only read the programs and libraries of the system, i.e. `/usr`, `/bin`, `/lib`, `/nix/store` and a few files in `/etc`. If the command itself is somewhere else, like in `/opt`, that file can be read as well.

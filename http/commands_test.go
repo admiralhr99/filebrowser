@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -310,8 +311,21 @@ func TestCommandsHandlerEndsCommandsWithConnection(t *testing.T) {
 	for name, script := range map[string]string{
 		"silent": "sleep 1000 & echo $$ $!; sleep 1000",
 		"output": "sleep 1000 & echo $$ $!; while :; do echo output; done",
+		// These do not stay in the group of processes that the command is in.
+		"other group":   "timeout 1000 sleep 1000 & sleep 0.2; echo $$ $!; sleep 1000",
+		"other session": "setsid sleep 1000 & sleep 0.2; echo $$ $!; sleep 1000",
+		// The command ends by itself, and leaves something in the background.
+		"finished":               "sleep 1000 >/dev/null 2>&1 & echo $$ $!",
+		"finished, other group":  "timeout 1000 sleep 1000 >/dev/null 2>&1 & sleep 0.2; echo $$ $!",
+		"finished, with a child": "(setsid sh -c 'sleep 1000 & wait' & echo $!) >pid 2>/dev/null; sleep 0.2; echo $$ $(cat pid)",
 	} {
 		t.Run(name, func(t *testing.T) {
+			if strings.Contains(script, "setsid") && sandbox.Supported() != nil {
+				t.Skip("only the sandbox prevents this")
+			}
+			if name != "silent" && name != "output" && runtime.GOOS != "linux" {
+				t.Skip("only Linux tells which processes belong to a session")
+			}
 			conn := startScript(t, script)
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
@@ -320,6 +334,11 @@ func TestCommandsHandlerEndsCommandsWithConnection(t *testing.T) {
 			var pids [2]int
 			if _, err := fmt.Sscan(string(msg), &pids[0], &pids[1]); err != nil {
 				t.Fatalf("%q: %v", msg, err)
+			}
+			if strings.HasPrefix(name, "finished") {
+				if _, msg, err := conn.ReadMessage(); err == nil {
+					t.Fatalf("the command did not finish: %q", msg)
+				}
 			}
 			_ = conn.Close()
 

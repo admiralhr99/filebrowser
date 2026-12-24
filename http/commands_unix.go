@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !linux
 
 package fbhttp
 
@@ -18,3 +18,5 @@ func killCommand(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+func waitCommand(cmd *exec.Cmd) error { return cmd.Wait() }
