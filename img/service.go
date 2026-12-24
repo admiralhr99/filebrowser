@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"strings"
 
-	"github.com/disintegration/imaging"
 	"github.com/dsoprea/go-exif/v3"
 	"github.com/marusama/semaphore/v2"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
 
 	exifcommon "github.com/dsoprea/go-exif/v3/common"
 )
@@ -51,20 +56,18 @@ bmp
 */
 type Format int
 
-func (x Format) toImaging() imaging.Format {
+func (x Format) encode(out io.Writer, img image.Image) error {
 	switch x {
-	case FormatJpeg:
-		return imaging.JPEG
 	case FormatPng:
-		return imaging.PNG
+		return png.Encode(out, img)
 	case FormatGif:
-		return imaging.GIF
+		return gif.Encode(out, img, nil)
 	case FormatTiff:
-		return imaging.TIFF
+		return tiff.Encode(out, img, &tiff.Options{Compression: tiff.Deflate, Predictor: true})
 	case FormatBmp:
-		return imaging.BMP
+		return bmp.Encode(out, img)
 	default:
-		return imaging.JPEG
+		return jpeg.Encode(out, img, &jpeg.Options{Quality: 95})
 	}
 }
 
@@ -77,19 +80,6 @@ low
 */
 type Quality int
 
-func (x Quality) resampleFilter() imaging.ResampleFilter {
-	switch x {
-	case QualityHigh:
-		return imaging.Lanczos
-	case QualityMedium:
-		return imaging.Box
-	case QualityLow:
-		return imaging.NearestNeighbor
-	default:
-		return imaging.Box
-	}
-}
-
 /*
 ENUM(
 fit
@@ -99,20 +89,16 @@ fill
 type ResizeMode int
 
 func (s *Service) FormatFromExtension(ext string) (Format, error) {
-	format, err := imaging.FormatFromExtension(ext)
-	if err != nil {
-		return -1, ErrUnsupportedFormat
-	}
-	switch format {
-	case imaging.JPEG:
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "jpg", "jpeg":
 		return FormatJpeg, nil
-	case imaging.PNG:
+	case "png":
 		return FormatPng, nil
-	case imaging.GIF:
+	case "gif":
 		return FormatGif, nil
-	case imaging.TIFF:
+	case "tif", "tiff":
 		return FormatTiff, nil
-	case imaging.BMP:
+	case "bmp":
 		return FormatBmp, nil
 	}
 	return -1, ErrUnsupportedFormat
@@ -150,10 +136,12 @@ func (s *Service) Resize(ctx context.Context, in io.Reader, width, height int, o
 	}
 	defer s.sem.Release(1)
 
-	format, wrappedReader, err := s.detectFormat(in)
+	format, header, wrappedReader, err := s.detectFormat(in)
 	if err != nil {
 		return err
 	}
+	// The header includes everything up to the size of the image.
+	orientation := orientation(header)
 
 	config := resizeConfig{
 		format:     format,
@@ -175,44 +163,49 @@ func (s *Service) Resize(ctx context.Context, in io.Reader, width, height int, o
 		}
 	}
 
-	img, err := imaging.Decode(wrappedReader, imaging.AutoOrientation(true))
+	img, _, err := image.Decode(wrappedReader)
 	if err != nil {
 		return err
 	}
 
+	// Turn the image afterwards, when there is less to turn.
+	if swapsSides(orientation) {
+		width, height = height, width
+	}
+	var resized *image.RGBA
 	switch config.resizeMode {
 	case ResizeModeFill:
-		img = imaging.Fill(img, width, height, imaging.Center, config.quality.resampleFilter())
+		resized = fill(img, width, height, config.quality)
 	case ResizeModeFit:
 		fallthrough
 	default:
-		img = imaging.Fit(img, width, height, config.quality.resampleFilter())
+		resized = fit(img, width, height, config.quality)
 	}
 
-	return imaging.Encode(out, img, config.format.toImaging())
+	return config.format.encode(out, upright(resized, orientation))
 }
 
-func (s *Service) detectFormat(in io.Reader) (Format, io.Reader, error) {
+func (s *Service) detectFormat(in io.Reader) (format Format, header []byte, wrappedReader io.Reader, err error) {
 	buf := &bytes.Buffer{}
 	r := io.TeeReader(in, buf)
 
 	imgConfig, imgFormat, err := image.DecodeConfig(r)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%s: %w", err.Error(), ErrUnsupportedFormat)
+		return 0, nil, nil, fmt.Errorf("%s: %w", err.Error(), ErrUnsupportedFormat)
 	}
 
 	// Check if image dimensions exceed maximum allowed size
 	if imgConfig.Width > MaxImageWidth || imgConfig.Height > MaxImageHeight {
-		return 0, nil, fmt.Errorf("image dimensions %dx%d exceed maximum %dx%d: %w",
+		return 0, nil, nil, fmt.Errorf("image dimensions %dx%d exceed maximum %dx%d: %w",
 			imgConfig.Width, imgConfig.Height, MaxImageWidth, MaxImageHeight, ErrImageTooLarge)
 	}
 
-	format, err := ParseFormat(imgFormat)
+	format, err = ParseFormat(imgFormat)
 	if err != nil {
-		return 0, nil, ErrUnsupportedFormat
+		return 0, nil, nil, ErrUnsupportedFormat
 	}
 
-	return format, io.MultiReader(buf, in), nil
+	return format, buf.Bytes(), io.MultiReader(buf, in), nil
 }
 
 func getEmbeddedThumbnail(in io.Reader) ([]byte, io.Reader, error) {
