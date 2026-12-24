@@ -56,6 +56,7 @@ filebrowser [flags]
   -t, --cert string                    tls certificate
   -c, --config string                  config file path
   -d, --database string                database path (default "./filebrowser.db")
+      --disableCommandSandbox          do not confine the commands of users to their scope (unsafe)
       --disableExec                    disables Command Runner feature (default true)
       --disableImageResolutionCalc     disables image resolution calculation by reading image files
       --disablePreviewResize           disable resize of image previews

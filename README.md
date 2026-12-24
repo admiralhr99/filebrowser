@@ -13,11 +13,11 @@ File Browser provides a file managing interface within a specified directory and
 ## Security
 
 Published advisories are listed under [security advisories](https://github.com/filebrowser/filebrowser/security/advisories),
-and reporting instructions are in [SECURITY.md](SECURITY.md). The last release left two
-known issue classes unaddressed. This fork fixes one of them, the session and JWT handling.
-The other one remains:
+and reporting instructions are in [SECURITY.md](SECURITY.md). The last release of the original project
+left two known issue classes unaddressed. This fork fixes the session and JWT handling. The other one
+is mitigated:
 
-- **Command execution, runner, and hooks.** This feature is plagued with vulnerabilities across many published advisories, and would need a full rewrite to be made safe. It is disabled by default; if you re-enable it with `--disable-exec=false`, treat the ability to run commands as equivalent to shell access on the host. Background: [#5199](https://github.com/filebrowser/filebrowser/issues/5199).
+- **Command execution, runner, and hooks.** This feature was subject to many published advisories, and is disabled by default. If you enable it with `--disableExec=false`, the commands of users are confined to their scope on Linux, within the [limits](docs/command-execution.md#interactive-shell) of what a sandbox for arbitrary programs can do. Hooks run with all privileges of the server. Background: [#5199](https://github.com/filebrowser/filebrowser/issues/5199).
 
 If you keep running File Browser, treat it as unmaintained software:
 
