@@ -10,9 +10,15 @@ If the default scope is the server's root, or `createUserDir` is enabled, each s
 > and `createUserDir` was disabled got access to every file File Browser serves. They keep
 > their scope when you upgrade. Run `filebrowser users ls` and change it where necessary.
 
+## Brute Force Protection
+
+File Browser limits the number of wrong passwords, for users as well as for shares. From an address on the internet, 10 are accepted for the same account, and then one every 30 seconds. All addresses together get 100 for the same account, and then one every 10 seconds. Beyond that, requests are answered with the status 429, even if the password is right. Those who are already logged in are not affected.
+
+Behind a reverse proxy, this requires the `X-Forwarded-For` header, or only the second limit applies: anyone can then keep a user from logging in.
+
 ## Fail2ban
 
-File Browser does not natively support protection against brute force attacks. Therefore, we suggest using something like [fail2ban](https://github.com/fail2ban/fail2ban), which takes care of that by tracking the logs of your File Browser instance. For more information on how fail2ban works, please refer to their [wiki](https://github.com/fail2ban/fail2ban/wiki).
+To block attackers entirely, we suggest using something like [fail2ban](https://github.com/fail2ban/fail2ban), which takes care of that by tracking the logs of your File Browser instance. For more information on how fail2ban works, please refer to their [wiki](https://github.com/fail2ban/fail2ban/wiki).
 
 ### Filter Configuration
 

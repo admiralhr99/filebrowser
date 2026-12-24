@@ -14,6 +14,7 @@ import (
 	fbAuth "github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/diskcache"
 	"github.com/filebrowser/filebrowser/v2/settings"
+	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
 
@@ -22,6 +23,7 @@ import (
 type sessionFixture struct {
 	t       *testing.T
 	handler http.Handler
+	store   *storage.Storage
 	key     []byte
 }
 
@@ -41,7 +43,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"alice", "bob"} {
-		user := &users.User{Username: name, Password: hash, Scope: "/", Perm: users.Permissions{Admin: name == "alice"}}
+		user := &users.User{Username: name, Password: hash, Scope: "/", Perm: users.Permissions{Admin: name == "alice", Share: true, Download: true}}
 		if err := st.Users.Save(user); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +55,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sessionFixture{t: t, handler: handler, key: key}
+	return &sessionFixture{t: t, handler: handler, store: st, key: key}
 }
 
 func (f *sessionFixture) do(method, path, token, body string) *httptest.ResponseRecorder {

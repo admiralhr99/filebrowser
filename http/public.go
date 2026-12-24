@@ -23,7 +23,7 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			return errToStatus(err), err
 		}
 
-		token, status, err := authenticateShareRequest(r, d, link)
+		token, status, err := authenticateShareRequest(w, r, d, link)
 		if status != 0 || err != nil {
 			return status, err
 		}
@@ -144,7 +144,7 @@ var publicDlHandler = withHashFile(func(w http.ResponseWriter, r *http.Request, 
 // authenticateShareRequest checks the password of a share, or a token that was
 // issued to someone who entered it. It returns the token to use for downloads,
 // which cannot send the password. That is empty for a share without a password.
-func authenticateShareRequest(r *http.Request, d *data, l *share.Link) (token string, status int, err error) {
+func authenticateShareRequest(w http.ResponseWriter, r *http.Request, d *data, l *share.Link) (token string, status int, err error) {
 	if l.PasswordHash == "" {
 		return "", 0, nil
 	}
@@ -162,12 +162,19 @@ func authenticateShareRequest(r *http.Request, d *data, l *share.Link) (token st
 	if password == "" {
 		return "", http.StatusUnauthorized, nil
 	}
+
+	succeeded, wait := passwordAttempts.take(time.Now(), "share "+l.Hash, clientIP(r))
+	if wait > 0 {
+		return "", tooManyAttempts(w, wait), nil
+	}
+
 	if err := bcrypt.CompareHashAndPassword([]byte(l.PasswordHash), []byte(password)); err != nil {
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return "", http.StatusUnauthorized, nil
 		}
 		return "", 0, err
 	}
+	succeeded()
 
 	token, err = newShareToken(d, l)
 	return token, 0, err

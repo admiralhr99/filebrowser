@@ -1,6 +1,7 @@
 package fbhttp
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -213,6 +215,24 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 			return http.StatusInternalServerError, err
 		}
 
+		succeeded := func() {}
+		if auther.LoginPage() && r.Body != nil {
+			// Read the name in the same way as the authers do. They are the ones
+			// to report what is wrong with the body.
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var cred struct {
+				Username string `json:"username"`
+			}
+			_ = json.NewDecoder(bytes.NewReader(body)).Decode(&cred)
+
+			var wait time.Duration
+			succeeded, wait = passwordAttempts.take(time.Now(), "user "+cred.Username, clientIP(r))
+			if wait > 0 {
+				return tooManyAttempts(w, wait), nil
+			}
+		}
+
 		user, err := auther.Auth(r, d.store.Users, d.settings, d.server)
 		switch {
 		case errors.Is(err, os.ErrPermission):
@@ -220,6 +240,7 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 		case err != nil:
 			return http.StatusInternalServerError, err
 		}
+		succeeded()
 
 		return printToken(w, r, d, user, rand.Text(), tokenExpireTime)
 	}
